@@ -69,6 +69,6 @@ D3/D4/D8 are ESP8266 boot-strap pins (GPIO0/2 must be high and GPIO15 low at res
 - The TFT/touch and nRF24 (CE 2, CSN 15) share the SPI bus; `loop()` deliberately does `SPI.end(); delay(100); SPI.begin();` after `tft.getTouch()` to keep the radio working. Be careful changing SPI usage.
 
 ### Network services (base)
-- Wi‑Fi credentials live in `secrets.h` (git-ignored; template `secrets.example.h`, `WIFI_NETWORKS[]`, all added to `wifiMulti` in `connectWifi()`). The build stops with an `#error` if it is missing. Never put credentials back in tracked files: the old password is in the public GitHub history (all commits up to `03da579`). After a 10 s timeout `connectedToWifi` stays false and the web server/NTP are skipped.
+- Wi‑Fi credentials live in `secrets.h` (git-ignored; template `secrets.example.h`, `WIFI_NETWORKS[]`, all added to `wifiMulti` in `connectWifi()`). The build stops with an `#error` if it is missing. Never put credentials in tracked files: the repo is public, and on 2026-11-29 the history was rewritten (force-pushed) to strip the old password. A pre-rewrite bundle is in `~/Documents/Arduino_firmware_backups/` (contains the password, never push it). After a 10 s timeout `connectedToWifi` stays false and the web server/NTP are skipped.
 - mDNS name `homeautomation`; HTTP server on port 80 with `/` and `POST /LED` (toggles fish pump), other paths served from LittleFS.
 - Time comes from NTP (`time.nist.gov`, UTC‑6), refreshed every 12 h.
