@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141414">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<title>Home Base</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23f8b020'/%3E%3Cpath d='M8 15l8-7 8 7v9H19v-5h-6v5H8z' fill='%23141414'/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#121212;--surface:#1c1c1c;--surface2:#262626;--border:#2e2e2e;--text:#f5f5f5;--muted:#9a9a9a;--dim:#5e5e5e;
+  --amber:#f8b020;--green:#30d070;--red:#f85050;--purple:#b070f8;--blue:#5aa9ff;
+  --radius:20px;--shadow:0 1px 0 rgba(255,255,255,.04) inset,0 10px 30px rgba(0,0,0,.25);color-scheme:dark
+}
+@media (prefers-color-scheme:light){:root{
+  --bg:#f2f2f0;--surface:#fff;--surface2:#f1f1ef;--border:#e4e4e1;--text:#151515;--muted:#6b6b6b;--dim:#b3b3b3;
+  --amber:#d98c00;--green:#1c9b52;--red:#d83a3a;--purple:#8549d6;--blue:#2c7be5;
+  --shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px rgba(0,0,0,.06);color-scheme:light}}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text)}
+body{font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased;min-height:100vh}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:0;background:none}
+button:disabled{cursor:default;opacity:.45}
+:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
+svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+[hidden]{display:none!important}
+
+/* Login */
+.login{min-height:100vh;display:grid;place-items:center;padding:24px}
+.login-card{width:100%;max-width:380px;background:var(--surface);border:1px solid var(--border);border-radius:28px;padding:36px 28px 28px;box-shadow:var(--shadow)}
+.logo{width:52px;height:52px;border-radius:16px;background:var(--amber);color:#141414;display:grid;place-items:center;margin-bottom:20px}
+.logo svg.i{width:28px;height:28px;stroke-width:2}
+h1{font-size:26px;line-height:1.2;margin:0 0 6px;letter-spacing:-.02em}
+.sub{color:var(--muted);margin:0 0 26px}
+label{display:block;font-size:13px;font-weight:600;color:var(--muted);margin:0 0 6px}
+.field{position:relative;margin-bottom:16px}
+.field input{width:100%;height:50px;padding:0 16px;border-radius:14px;border:1px solid var(--border);background:var(--surface2);outline:none;transition:border-color .15s,box-shadow .15s}
+.field input:focus{border-color:var(--amber);box-shadow:0 0 0 4px color-mix(in srgb,var(--amber) 20%,transparent)}
+.field .peek{position:absolute;right:6px;bottom:6px;width:38px;height:38px;border-radius:10px;display:grid;place-items:center;color:var(--muted)}
+.primary{width:100%;height:50px;border-radius:14px;background:var(--amber);color:#141414;font-weight:700;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:10px;transition:transform .1s,filter .15s}
+.primary:hover{filter:brightness(1.06)}.primary:active{transform:scale(.98)}
+.error{color:var(--red);font-size:14px;min-height:20px;margin:12px 0 0;text-align:center}
+.spinner{width:18px;height:18px;border-radius:50%;border:2.5px solid currentColor;border-right-color:transparent;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.shake{animation:shake .35s}
+@keyframes shake{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+
+/* App */
+.app{max-width:1040px;margin:0 auto;padding:max(16px,env(safe-area-inset-top)) 18px 40px}
+.top{display:flex;align-items:center;gap:12px;margin:8px 0 22px}
+.top .logo{width:40px;height:40px;border-radius:12px;margin:0}
+.top .logo svg.i{width:22px;height:22px}
+.top h1{font-size:20px;margin:0}
+.top .greet{color:var(--muted);font-size:13px}
+.spacer{flex:1}
+.top h1,.top .greet{white-space:nowrap}
+@media (max-width:520px){#link span:last-child{display:none}#link{padding:0 10px}}
+.icon-btn{width:40px;height:40px;border-radius:12px;display:grid;place-items:center;background:var(--surface);border:1px solid var(--border);color:var(--muted);transition:color .15s}
+.icon-btn:hover{color:var(--text)}
+.icon-btn.spinning svg{animation:spin .8s linear infinite}
+.pill{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;border-radius:99px;background:var(--surface2);color:var(--muted);font-size:12.5px;font-weight:600;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--dim)}
+.on .dot,.dot.on{background:var(--green);box-shadow:0 0 0 3px color-mix(in srgb,var(--green) 22%,transparent)}
+.feeding .dot{background:var(--purple);box-shadow:0 0 0 3px color-mix(in srgb,var(--purple) 22%,transparent)}
+.off .dot{background:var(--red)}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:30px 4px 12px;font-weight:700}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr))}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow);position:relative;transition:border-color .2s}
+.card-head{display:flex;align-items:center;gap:12px}
+.badge{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:var(--surface2);color:var(--muted);transition:background .2s,color .2s}
+.lit .badge{background:color-mix(in srgb,var(--amber) 18%,transparent);color:var(--amber)}
+.lit{border-color:color-mix(in srgb,var(--amber) 35%,var(--border))}
+.card-title{font-weight:650;line-height:1.2}
+.card-sub{color:var(--muted);font-size:13px}
+.offline{opacity:.6}
+.grid.small{grid-template-columns:repeat(auto-fill,minmax(min(100%,200px),1fr))}
+
+/* Switch */
+.switch{width:52px;height:30px;border-radius:99px;background:var(--surface2);border:1px solid var(--border);position:relative;flex:none;transition:background .2s,border-color .2s}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.35);transition:transform .2s cubic-bezier(.3,1.4,.6,1)}
+.switch[aria-checked=true]{background:var(--amber);border-color:var(--amber)}
+.switch[aria-checked=true]::after{transform:translateX(22px)}
+.switch.busy::after{animation:pulse .8s ease-in-out infinite alternate}
+@keyframes pulse{to{opacity:.4}}
+
+/* Fish hero */
+.hero{display:grid;grid-template-columns:1.4fr 1fr;gap:14px}
+@media (max-width:720px){.hero{grid-template-columns:1fr}}
+.fish{padding:22px;overflow:hidden}
+.fish::before{content:"";position:absolute;inset:auto -40px -80px auto;width:260px;height:260px;border-radius:50%;background:radial-gradient(closest-side,color-mix(in srgb,var(--blue) 18%,transparent),transparent);pointer-events:none}
+.fish .badge{background:color-mix(in srgb,var(--blue) 16%,transparent);color:var(--blue)}
+.status{font-size:34px;font-weight:750;letter-spacing:-.02em;margin:22px 0 2px;display:flex;align-items:center;gap:12px}
+.status .dot{width:12px;height:12px}
+.stats{display:flex;gap:28px;margin-top:18px}
+.stat b{display:block;font-size:22px;font-weight:700;letter-spacing:-.01em}
+.stat span{color:var(--muted);font-size:12.5px}
+.actions{display:flex;gap:10px;margin-top:22px;flex-wrap:wrap}
+.btn{height:44px;padding:0 18px;border-radius:13px;background:var(--surface2);border:1px solid var(--border);font-weight:650;display:inline-flex;align-items:center;gap:8px;transition:transform .1s,background .15s}
+.btn:active{transform:scale(.97)}
+.btn.feed{background:color-mix(in srgb,var(--purple) 18%,var(--surface2));border-color:color-mix(in srgb,var(--purple) 40%,var(--border));color:var(--text)}
+.pump-row{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 16px;border-radius:14px;background:var(--surface2);margin-top:22px}
+.timer{margin-top:18px}
+.bar{height:8px;border-radius:99px;background:var(--surface2);overflow:hidden;margin-top:8px}
+.bar i{display:block;height:100%;background:var(--purple);border-radius:inherit;transition:width 1s linear}
+
+/* Climate */
+.temp{font-size:40px;font-weight:300;letter-spacing:-.03em;line-height:1;margin-top:18px}
+.temp sup{font-size:16px;color:var(--muted);font-weight:500;margin-left:2px;vertical-align:22px}
+.temp.na{color:var(--dim)}
+.hum{color:var(--muted);font-size:13px;margin-top:6px}
+.side{display:flex;flex-direction:column;gap:14px}
+.mini{display:flex;align-items:center;gap:12px}
+
+footer{margin-top:34px;color:var(--muted);font-size:12.5px;display:flex;flex-wrap:wrap;gap:8px 18px;justify-content:center}
+.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom));transform:translate(-50%,24px);opacity:0;visibility:hidden;background:var(--text);color:var(--bg);padding:12px 18px;border-radius:14px;font-weight:600;box-shadow:0 10px 30px rgba(0,0,0,.3);transition:transform .3s cubic-bezier(.3,1.3,.6,1),opacity .2s,visibility .3s;max-width:calc(100% - 32px)}
+.toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
+.skeleton{color:var(--dim);text-align:center;padding:60px 0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-fish" viewBox="0 0 24 24"><path d="M2 12c3.2-5 9-6.8 14-3l5-3.5v13L16 15c-5 3.8-10.8 2-14-3z"/><circle cx="7.5" cy="11" r=".6" fill="currentColor"/></symbol>
+  <symbol id="i-bulb" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0 0 12 3z"/></symbol>
+  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 17l5-5-5-5M15 12H3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-food" viewBox="0 0 24 24"><path d="M5 11h14a7 7 0 0 1-14 0zM9 7c0-1 1-1.5 1-2.5M13 7c0-1 1-1.5 1-2.5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 5v14l11-7z"/></symbol>
+</svg>
+
+<main class="login" id="login" hidden>
+  <form class="login-card" id="loginForm" autocomplete="on">
+    <div class="logo"><svg class="i"><use href="#i-home"/></svg></div>
+    <h1>Home Base</h1>
+    <p class="sub">Sign in to control your home.</p>
+    <div class="field">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="button" class="peek" id="peek" aria-label="Show password"><svg class="i"><use href="#i-eye"/></svg></button>
+    </div>
+    <button class="primary" id="signIn" type="submit">Sign in</button>
+    <p class="error" id="loginError" role="alert"></p>
+  </form>
+</main>
+
+<div class="app" id="app" hidden>
+  <header class="top">
+    <div class="logo"><svg class="i"><use href="#i-home"/></svg></div>
+    <div>
+      <h1>Home Base</h1>
+      <div class="greet" id="greet">&nbsp;</div>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="link"><span class="dot"></span><span>Connecting</span></span>
+    <button class="icon-btn" id="refresh" aria-label="Refresh"><svg class="i"><use href="#i-refresh"/></svg></button>
+    <button class="icon-btn" id="logout" aria-label="Sign out"><svg class="i"><use href="#i-out"/></svg></button>
+  </header>
+  <div id="content"><div class="skeleton">Loading…</div></div>
+  <footer id="footer"></footer>
+</div>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const POLL_MS = 5000, FEED_MS = 600000;
+let status = null, pollTimer = null, feedEndsAt = 0, busy = new Set();
+
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const title = s => s.toLowerCase().replace(/(^|\s)\S/g, c => c.toUpperCase());
+const icon = (n, cls = 'i') => `<svg class="${cls}"><use href="#i-${n}"/></svg>`;
+
+async function api(path, body) {
+  const opts = { credentials: 'same-origin', cache: 'no-store' };
+  if (body) Object.assign(opts, { method: 'POST', body: new URLSearchParams(body),
+    headers: { 'X-Requested-With': 'fetch', 'Content-Type': 'application/x-www-form-urlencoded' } });
+  let res;
+  try { res = await fetch(path, opts); }
+  catch { throw new Error("Can't reach the base station"); }
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (res.status === 401 && path !== '/api/login') { showLogin(); throw new Error('Signed out'); }
+  if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
+  return data;
+}
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+/* ---------- Login ---------- */
+function showLogin() {
+  clearInterval(pollTimer); pollTimer = null;
+  $('#app').hidden = true; $('#login').hidden = false;
+  setTimeout(() => ($('#username').value ? $('#password') : $('#username')).focus(), 50);
+}
+$('#peek').onclick = () => {
+  const p = $('#password'); p.type = p.type === 'password' ? 'text' : 'password'; p.focus();
+};
+$('#loginForm').onsubmit = async e => {
+  e.preventDefault();
+  const btn = $('#signIn'), err = $('#loginError');
+  btn.disabled = true; btn.innerHTML = '<span class="spinner"></span>Signing in'; err.textContent = '';
+  try {
+    await api('/api/login', { username: $('#username').value.trim(), password: $('#password').value });
+    $('#password').value = '';
+    showApp();
+  } catch (x) {
+    err.textContent = x.message;
+    const card = $('.login-card'); card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+    $('#password').select();
+  } finally { btn.disabled = false; btn.textContent = 'Sign in'; }
+};
+$('#logout').onclick = async () => {
+  try { await api('/api/logout', {}); } catch {}
+  status = null; $('#content').innerHTML = '<div class="skeleton">Loading…</div>';
+  showLogin();
+};
+
+/* ---------- App ---------- */
+function showApp() {
+  $('#login').hidden = true; $('#app').hidden = false;
+  refresh();
+  clearInterval(pollTimer); pollTimer = setInterval(() => { if (!document.hidden) refresh(); }, POLL_MS);
+}
+async function refresh(spin) {
+  if (spin) $('#refresh').classList.add('spinning');
+  try { status = await api('/api/status'); render(); setLink(true); }
+  catch (x) { if (x.message !== 'Signed out') setLink(false, x.message); }
+  finally { $('#refresh').classList.remove('spinning'); }
+}
+function setLink(ok, msg) {
+  const l = $('#link');
+  l.className = 'pill' + (ok ? ' on' : ' off');
+  l.lastChild.textContent = ok ? signal(status.rssi) : 'Offline';
+  if (!ok && msg) l.title = msg;
+}
+const signal = r => r >= -60 ? 'Strong signal' : r >= -72 ? 'Good signal' : 'Weak signal';
+function ago(s) {
+  if (s == null) return 'Never seen';
+  if (s < 10) return 'Just now';
+  if (s < 60) return `${s} s ago`;
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3600)} h ago`;
+}
+function uptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`;
+}
+const mmss = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const deg = t => t == null ? null : Math.round(t);
+const greeting = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
+
+function sw(node, on) {
+  const id = node.id, isBusy = busy.has(id);
+  return `<button class="switch${isBusy ? ' busy' : ''}" role="switch" aria-checked="${on}" aria-label="${esc(title(node.label))}"
+    data-node="${id}" data-action="${on ? 'off' : 'on'}" ${!node.online || isBusy ? 'disabled' : ''}></button>`;
+}
+
+function fishCard(f) {
+  const st = !f.online ? ['', 'Offline'] : f.state === 2 ? ['feeding', 'Feeding'] : f.state === 1 ? ['on', 'Running'] : ['off', 'Pump off'];
+  if (f.online && f.state === 2) feedEndsAt = Date.now() + f.timerLeft; else feedEndsAt = 0;
+  const t = deg(f.temperature);
+  return `<section class="card fish ${f.online ? '' : 'offline'}">
+    <div class="card-head">
+      <div class="badge">${icon('fish')}</div>
+      <div><div class="card-title">${esc(title(f.label))}</div><div class="card-sub">${ago(f.lastSeen)}</div></div>
+    </div>
+    <div class="status ${st[0]}"><span class="dot"></span>${st[1]}</div>
+    <div class="stats">
+      <div class="stat"><b>${f.online && t != null ? t + '°F' : '--'}</b><span>Water temp</span></div>
+      ${f.online && f.humidity ? `<div class="stat"><b>${f.humidity}%</b><span>Humidity</span></div>` : ''}
+    </div>
+    ${f.online && f.state === 2 ? `<div class="timer">
+        <div class="card-sub">Pump restarts in <b id="feedLeft">${mmss(f.timerLeft)}</b></div>
+        <div class="bar"><i id="feedBar" style="width:${100 - f.timerLeft / FEED_MS * 100}%"></i></div>
+      </div>
+      <div class="actions"><button class="btn" data-node="${f.id}" data-action="on" ${busy.has(f.id) ? 'disabled' : ''}>${icon('play')}Resume pump now</button></div>`
+    : `<div class="pump-row"><div><div class="card-title">Pump</div><div class="card-sub">${f.state === 1 ? 'Water is circulating' : 'Stopped'}</div></div>${sw(f, f.state === 1)}</div>
+      <div class="actions"><button class="btn feed" data-node="${f.id}" data-action="feed" ${!f.online || f.state !== 1 || busy.has(f.id) ? 'disabled' : ''}>${icon('food')}Feed fish</button></div>`}
+  </section>`;
+}
+
+function climateCard(n) {
+  const t = n.online ? deg(n.temperature) : null;
+  return `<div class="card ${n.online ? '' : 'offline'}">
+    <div class="mini"><div class="badge">${icon('temp')}</div><div><div class="card-title">${esc(title(n.label))}</div><div class="card-sub">${n.online ? 'Live' : 'Offline'}</div></div></div>
+    <div class="temp ${t == null ? 'na' : ''}">${t == null ? '--' : `${t}<sup>°F</sup>`}</div>
+    ${n.online && n.humidity ? `<div class="hum">${n.humidity}% humidity</div>` : ''}
+  </div>`;
+}
+
+function render() {
+  const nodes = status.nodes;
+  const fish = nodes.find(n => n.kind === 'fish');
+  const lights = nodes.filter(n => n.kind === 'light');
+  const sensors = nodes.filter(n => n.kind === 'sensor');
+  const climate = nodes.filter(n => n.kind !== 'sensor' || (n.online && n.temperature));
+  const lightsOn = lights.filter(n => n.online && n.state).length;
+
+  $('#greet').textContent = `${greeting()} · ${lightsOn ? `${lightsOn} light${lightsOn > 1 ? 's' : ''} on` : 'All lights off'}`;
+  $('#content').innerHTML = `
+    <div class="hero">
+      ${fish ? fishCard(fish) : ''}
+      <div class="side">
+        <h2 style="margin-top:4px">Modules</h2>
+        ${sensors.map(n => `<div class="card mini ${n.online ? '' : 'offline'}">
+          <div class="badge">${icon('radio')}</div>
+          <div style="flex:1"><div class="card-title">${esc(n.label)}</div><div class="card-sub">${n.online ? ago(n.lastSeen) : 'Offline'}</div></div>
+          <span class="pill ${n.online ? 'on' : ''}"><span class="dot"></span>${n.online ? 'Online' : 'Offline'}</span>
+        </div>`).join('')}
+      </div>
+    </div>
+    <h2>Lights</h2>
+    <div class="grid">${lights.map(n => `<div class="card mini ${n.online && n.state ? 'lit' : ''} ${n.online ? '' : 'offline'}">
+        <div class="badge">${icon('bulb')}</div>
+        <div style="flex:1"><div class="card-title">${esc(title(n.label))}</div><div class="card-sub">${!n.online ? 'Offline' : n.state ? 'On' : 'Off'}</div></div>
+        ${sw(n, !!n.state)}
+      </div>`).join('')}</div>
+    <h2>Climate</h2>
+    <div class="grid small">${climate.map(climateCard).join('')}</div>`;
+
+  $('#footer').innerHTML = `<span>Base up ${uptime(status.uptime)}</span><span>${esc(status.ssid)} · ${status.rssi} dBm</span>
+    <span>${Math.round(status.heap / 1024)} KB free</span><span>Base clock ${esc(status.time)}</span>`;
+}
+
+// Live countdown while feeding.
+setInterval(() => {
+  if (!feedEndsAt) return;
+  const left = feedEndsAt - Date.now(), t = $('#feedLeft'), b = $('#feedBar');
+  if (t) t.textContent = mmss(left);
+  if (b) b.style.width = `${Math.min(100, 100 - left / FEED_MS * 100)}%`;
+  if (left <= 0) { feedEndsAt = 0; refresh(); }
+}, 1000);
+
+const ACTION_DONE = { on: 'turned on', off: 'turned off', feed: 'feeding: pump paused for 10 minutes' };
+document.addEventListener('click', async e => {
+  const el = e.target.closest('[data-action]');
+  if (!el || el.disabled) return;
+  const id = +el.dataset.node, action = el.dataset.action;
+  const node = status.nodes.find(n => n.id === id);
+  busy.add(id); render();
+  try {
+    await api('/api/command', { node: id, action });
+    toast(`${title(node.label)} ${ACTION_DONE[action] || 'updated'}`);
+  } catch (x) { if (x.message !== 'Signed out') toast(x.message); }
+  finally { busy.delete(id); await refresh(); }
+});
+$('#refresh').onclick = () => refresh(true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && pollTimer) refresh(); });
+
+// Start: if the cookie is still good, go straight to the dashboard.
+api('/api/status').then(s => { status = s; showApp(); }).catch(() => { if ($('#app').hidden) showLogin(); });
+</script>
+</body>
+</html>

@@ -8,3 +8,8 @@ const WifiNetwork WIFI_NETWORKS[] = {
   { "your-network", "your-password" },
   // { "second-network", "second-password" },
 };
+
+// Login for the web interface (http://homeautomation.local/). Use a password you don't use anywhere else:
+// the page is plain HTTP, meant for the home network only.
+#define WEB_USERNAME "admin"
+#define WEB_PASSWORD "change-me"

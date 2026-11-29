@@ -23,6 +23,7 @@
 #endif
 
 void drawBmp(const char *filename, int16_t x, int16_t y);   // BMP_functions.ino
+void setupWebServer();                                     // WebUI.ino
 
 //==== RF24 protocol (must match the remote node sketches byte for byte) =================================================
 
@@ -230,18 +231,13 @@ void connectWifi() {
   bootMessage("IP address: " + WiFi.localIP().toString());
   Serial.printf("\nConnected to %s, IP %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
 
-  if (!MDNS.begin("homeautomation")) {
+  if (MDNS.begin("homeautomation")) {
+    MDNS.addService("http", "tcp", 80);
+  }
+  else {
     bootMessage("Error setting up mDNS");
   }
-  server.on("/", handleRoot);
-  server.on("/LED", HTTP_POST, handleLED);
-  server.onNotFound([]() {
-    if (!handleFileRead(server.uri())) {
-      server.send(404, "text/plain", "404: Not Found");
-    }
-  });
-  server.begin();
-  Serial.println(F("HTTP server started"));
+  setupWebServer();   // WebUI.ino
 }
 //************************************************************************************************************************
 void updateDateTime() {
@@ -251,53 +247,6 @@ void updateDateTime() {
   Serial.print(dateText); Serial.print(' '); Serial.println(timeClient.getFormattedTime());
   lastNtpUpdate = millis();
 }
-//************************************************************************************************************************
-void handleRoot() {
-  server.send(200, "text/html", "<form action=\"/LED\" method=\"POST\"><input type=\"submit\" value=\"Toggle LED\"></form>");
-}
-//************************************************************************************************************************
-// POST /LED toggles the fish tank pump.
-void handleLED() {
-  bool turnOn = (FishTank.isON == 0);
-  sendInstruction(nodes[FISH], turnOn ? 1 : 0, 0);
-  server.sendHeader("Location", "/");
-  server.send(303);
-  Serial.print(F("Fish pump requested: ")); Serial.println(turnOn ? F("on") : F("off"));
-}
-//************************************************************************************************************************
-bool handleFileRead(String path) {
-  Serial.print(F("handleFileRead: ")); Serial.println(path);
-  if (path.endsWith("/")) path += "index.html";
-  if (!LittleFS.exists(path)) {
-    Serial.println(F("\tFile Not Found"));
-    return false;
-  }
-  fs::File file = LittleFS.open(path, "r");
-  server.streamFile(file, getContentType(path));
-  file.close();
-  return true;
-}
-//************************************************************************************************************************
-String getContentType(const String &filename) {
-  static const char *const types[][2] = {
-    { ".htm",  "text/html" },
-    { ".html", "text/html" },
-    { ".css",  "text/css" },
-    { ".js",   "application/javascript" },
-    { ".png",  "image/png" },
-    { ".gif",  "image/gif" },
-    { ".jpg",  "image/jpeg" },
-    { ".ico",  "image/x-icon" },
-    { ".xml",  "text/xml" },
-    { ".pdf",  "application/x-pdf" },
-    { ".zip",  "application/x-zip" },
-    { ".gz",   "application/x-gzip" },
-  };
-  for (const auto &type : types) {
-    if (filename.endsWith(type[0])) return type[1];
-  }
-  return "text/plain";
-}
 
 //==== RF24 nodes ========================================================================================================
 
@@ -306,6 +255,21 @@ bool sendInstruction(const Node &node, unsigned long instruction1, unsigned long
   RF24NetworkHeader header(node.address);
   bool ok = network.write(header, &message, sizeof(message));
   Serial.print(ok ? F("Sent data to ") : F("Failed to send to ")); Serial.println(node.name);
+  return ok;
+}
+//************************************************************************************************************************
+// Sends a command from the touchscreen or the web page and updates the base's copy of the node right away (the node
+// confirms with its next report). A node that doesn't acknowledge is marked offline.
+bool commandNode(Node &node, unsigned long instruction) {
+  bool ok = sendInstruction(node, instruction, 0);
+  if (!ok) {
+    node.info.isOnline = false;
+  }
+  else if (instruction <= 2) {         // 0 off, 1 on, 2 feeding: isON reports the same codes
+    node.info.isON = instruction;
+    node.info.timerLeft = (instruction == 2) ? 600000 : 0;
+  }
+  refreshNodeOnScreen(node);
   return ok;
 }
 //************************************************************************************************************************
@@ -558,16 +522,13 @@ void handleLightsScreenTouch(Quadrant quadrant) {
   if (quadrant == NO_QUADRANT) return;
 
   const LightButton &button = lightButtons[quadrant];
-  contactorStationInformation &info = nodes[button.node].info;
-  if (sendInstruction(nodes[button.node], info.isON ? 0 : 1, 0)) {
-    info.isON = !info.isON;
-    printHeader(String(button.label) + (info.isON ? ": ON" : ": OFF"));
+  Node &node = nodes[button.node];
+  if (commandNode(node, node.info.isON ? 0 : 1)) {   // redraws the button
+    printHeader(String(button.label) + (node.info.isON ? ": ON" : ": OFF"));
   }
   else {
-    info.isOnline = false;
     printHeader(String(button.label) + ": OFFLINE");
   }
-  drawLightButton(quadrant);
 }
 //************************************************************************************************************************
 void handleTemperaturesScreenTouch(Quadrant quadrant) {
@@ -583,6 +544,7 @@ void handleFishTankScreenTouch(uint16_t x, uint16_t y) {
     showMainScreen();
   }
   else {
-    sendInstruction(nodes[FISH], 2, 0);   // feed: pump off, auto-restart after 10 min
+    commandNode(nodes[FISH], 2);   // feed: pump off, auto-restart after 10 min
   }
 }
+
