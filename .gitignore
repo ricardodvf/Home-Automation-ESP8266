@@ -343,3 +343,6 @@ secrets.h
 
 # Machine-specific VS Code IntelliSense config
 .vscode/
+
+# PlatformIO build output
+.pio/

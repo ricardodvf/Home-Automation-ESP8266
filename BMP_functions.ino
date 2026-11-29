@@ -1,5 +1,8 @@
 // Bodmer's BMP renderer: draws a 24-bit uncompressed BMP from LittleFS with its top-left corner at x,y.
 
+uint16_t read16(fs::File &f);   // declared here: PlatformIO doesn't generate prototypes for fs:: parameters
+uint32_t read32(fs::File &f);
+
 void drawBmp(const char *filename, int16_t x, int16_t y) {
   if ((x >= tft.width()) || (y >= tft.height())) return;
 
