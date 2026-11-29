@@ -10,7 +10,8 @@ A hobby home-automation system. A **base station** (ESP8266 NodeMCU + nRF24L01 +
 
 - Root folder = base-station sketch. `ESP8266_Base_for_All.ino` is the main file; `BMP_functions.ino` (Bodmer's BMP renderer, reads from LittleFS) is concatenated into it by the Arduino build, which is why it can use the `tft` global without includes. Any new `.ino` in the root becomes part of the same sketch.
 - `Fish_Tank/` = a **separate** sketch for the fish-tank remote node (AVR, Arduino Micro). It is not compiled with the base.
-- `data/` = BMP screen backgrounds/buttons stored in LittleFS on the ESP8266 (drawn with `drawBmp("/name.bmp", x, y)`).
+- `data/` = BMP screen backgrounds/buttons stored in LittleFS on the ESP8266 (drawn with `drawBmp("/name.bmp", x, y)`). They are **generated**: edit `tools/ui/build.mjs` (SVG art, layout, palette) and run `sh tools/ui/render.sh` (Node + headless Edge render, then `crop.ps1` writes 24-bit BMPs into `data/` and a `mock.png` preview). `homemenu3.bmp` is an old unused image.
+- `tools/esptool.py` = wrapper that runs the esp8266 core's bundled esptool (see Flashing).
 - `*.sln`, `*.vcxproj*`, `__vm/`, `Debug/`, `.vs/` are Visual Micro (Visual Studio) project/build files with absolute paths from the author's machine. Don't hand-edit them; `Debug/` folders are build output.
 
 ## Building / flashing
@@ -27,6 +28,8 @@ CFG="C:/Users/ricar/.arduinoIDE/arduino-cli.yaml"
 - Arduino requires the folder name to match the main `.ino`; the repo folder is `ESP8266_Base_for_All` (renamed from `ESP8266 Base for All` on 2026-11-29), so it compiles in place. Keep the two names in sync if either is ever renamed.
 - Base: board **NodeMCU 1.0 (ESP-12E Module)**, flash layout **4MB (FS:2MB)** (`eesz=4M2M`, the default). Builds on esp8266 core 3.1.2; the only warning is a SPIFFS deprecation inside TFT_eSPI's `Smooth_font.cpp` (unused, ignore). The `data/` images live in **LittleFS** (switched from SPIFFS) and are uploaded separately from the sketch as a LittleFS image (IDE 2 "LittleFS upload" plugin, or `mklittlefs` + esptool from the esp8266 core tools). `LittleFS.begin()` auto-formats the partition if it holds no LittleFS, so images must be re-uploaded after the switch.
 - Fish_Tank: board **Arduino Micro** (`arduino:avr:micro`).
+- Flashing the base from the shell (board on COM3): compile with `--output-dir build/`, build the FS image with the core's `mklittlefs -c data -p 256 -b 8192 -s 0x1FA000 littlefs.bin` (4M2M: FS at 0x200000–0x3FA000), then `.../tools/python3/3.7.2-post1/python3.exe tools/esptool.py --chip esp8266 --port COM3 --baud 460800 write_flash 0x0 <sketch>.bin 0x200000 littlefs.bin`. The core's python ignores PYTHONPATH, hence the wrapper.
+- A full 4 MB flash backup of the pre-2026 firmware + SPIFFS images is at `~/Documents/Arduino_firmware_backups/base_station_full_flash_2026-11-29.bin` (restore with `write_flash 0 <file>`; contains the Wi‑Fi password, never commit it).
 - Duplicate/empty library copies were moved out of `libraries/` to `~/Documents/Arduino_libraries_backup_2026-11-29/` (2026-11-29).
 - Libraries required: TFT_eSPI (display/touch pins are configured in that library's `User_Setup.h`, not in this repo), Adafruit_GFX, RF24, RF24Network, NTPClient, Time/TimeLib, DHTLib (`dht.h`, for the remote node).
 
@@ -55,14 +58,17 @@ D3/D4/D8 are ESP8266 boot-strap pins (GPIO0/2 must be high and GPIO15 low at res
 - Base → node payload: `instructions { instruction1, instruction2 }`. `instruction1` codes: `0` off, `1` on, `2` pump off with 10‑minute auto-restart (fish "feed" mode), `4` request a status update.
 - Node → base payload: `contactorStationInformation` (isON, temperature °F, humidity, motion, timerLeft, plus spare F1–F5/L1–L5 fields). `isON` is tri-state on the fish node: `0` off, `1` running, `2` feeding.
 - The struct is defined independently in each sketch; field order and sizes must match byte-for-byte between ESP8266 (32-bit) and AVR (8-bit). Use fixed 4-byte types (`long`/`float`) for new fields and use the spare fields before adding new ones. The struct is larger than one 32‑byte nRF24 packet, so it relies on RF24Network fragmentation.
-- Remote nodes push an update every 60 s (every 10 s while feeding). The base marks a node offline when its `lastHeartBeat` is stale (`checkAvailabilities()`, `CheckHeartBeats()`); `loop()` dispatches incoming messages by `from_node` to `Handle<Node>NodeMessage()`.
+- Remote nodes push an update every 60 s (every 10 s while feeding). The base keeps all nodes in the `nodes[]` table (address, name, last `info`); `handleNodeMessage()` stores a message by `from_node`, and a node goes offline after `HEARTBEAT_TIMEOUT` (70 s) without one (`checkHeartBeats()`, `checkAvailabilities()`). `isOnline`/`lastHeartBeat` are in the wire struct but only meaningful on the base. A `static_assert` pins the struct at 72 bytes.
 
 ### Base-station UI
-- Screen state is the global `String screen` (`"main"`, `"lightsmenu"`, `"fishtankmenu"`, `"temperaturesmenu"`). `handleButtonPressed()` dispatches touches to `handleButtons<Screen>()`, which use hard-coded rectangles on a 320×240 display (rotation 1, touch calibration in `setup()`).
-- Switching screens = draw the background BMP, redraw the wifi icon, clear the header bar `fillRect(40, 0, 280, 28, TFT_WHITE)`, set `screen`. Incoming node messages only redraw if their screen is active.
+- 320×240, rotation 1, touch calibration in `setup()`. Screen state is `enum Screen`; `handleTouch()` dispatches per screen.
+- Main menu (`homemenu2.bmp`) is a 3×2 grid (`touchedMenuItem()`: columns split at x 108/213, rows at y 134): Climate, Fish Tank, Lights / Garden, Garage, Add module. The bottom row are "coming soon" placeholders for planned modules.
+- Lights (`lightsmenu.bmp`) and temperatures (`temperatures.bmp`) are 2×2 grids of `roomTiles[]` (`touchedQuadrant()`: split at x 160, y 134); lower right is Back. Fish tank (`FishMenu.bmp`): top row Home (x < 103) / Feed; three status cards along the bottom.
+- The bitmaps hold only static art; the sketch fills live areas with `COLOR_CARD` and draws values on top. The `COLOR_*` constants must equal the palette in `tools/ui/build.mjs` (neutral greys; the ILI9341 panel tints dark blues strongly), and tile coordinates must match its layout.
+- Switching screens = `showScreen()` (background BMP, wifi icon, `clearHeader()` which fills x≥42 of the 28 px header). Incoming node messages only redraw their screen if it is active (`refreshNodeOnScreen()`).
 - The TFT/touch and nRF24 (CE 2, CSN 15) share the SPI bus; `loop()` deliberately does `SPI.end(); delay(100); SPI.begin();` after `tft.getTouch()` to keep the radio working. Be careful changing SPI usage.
 
 ### Network services (base)
-- Wi‑Fi credentials are hard-coded in `setup()` via `wifiMulti.addAP`; 10 s connect timeout sets `connectedtoWIFI = false` and the web server/NTP are skipped.
+- Wi‑Fi credentials live in `secrets.h` (git-ignored; template `secrets.example.h`, `WIFI_NETWORKS[]`, all added to `wifiMulti` in `connectWifi()`). The build stops with an `#error` if it is missing. Never put credentials back in tracked files: the old password is in the public GitHub history (all commits up to `03da579`). After a 10 s timeout `connectedToWifi` stays false and the web server/NTP are skipped.
 - mDNS name `homeautomation`; HTTP server on port 80 with `/` and `POST /LED` (toggles fish pump), other paths served from LittleFS.
 - Time comes from NTP (`time.nist.gov`, UTC‑6), refreshed every 12 h.

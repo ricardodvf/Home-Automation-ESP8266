@@ -1,858 +1,586 @@
-//#include <ESP8266WebServerSecureBearSSL.h>
-//#include <ESP8266WebServerSecureAxTLS.h>
-#include <ESP8266WebServerSecure.h>
-#include <NTPClient.h>
-#include <Time.h>
-#include <TimeLib.h>
+// Base station for home automation: ESP8266 NodeMCU + nRF24L01 + 320x240 touch TFT.
+// BMP_functions.ino (drawBmp) is part of this sketch.
+
+#include <ESP8266WiFi.h>
+#include <ESP8266WiFiMulti.h>
+#include <ESP8266mDNS.h>
+#include <ESP8266WebServer.h>
 #include <WiFiUdp.h>
-WiFiUDP ntpUDP;
-NTPClient timeClient(ntpUDP, "time.nist.gov", -21600, 60000);
-unsigned long lastRealTime;
-
-char Time[] = "TIME:00:00:00";
-char Date[] = "DATE:00/00/2000";
-byte last_second, second_, minute_, hour_, day_, month_;
-int year_;
-
-#include <RF24Network.h>
-#include <RF24.h>
+#include <NTPClient.h>
+#include <TimeLib.h>
+#include <FS.h>
+#include <LittleFS.h>      // Filesystem holding the data/ images
 #include <SPI.h>
-#include <TFT_eSPI.h> // Hardware-specific library
+#include <RF24.h>
+#include <RF24Network.h>
+#include <TFT_eSPI.h>      // Display/touch pins are set in the library's User_Setup.h
 #include <Free_Fonts.h>
-#include <Adafruit_GFX.h>
 
-#define TFT_GREY 0x5AEB
+#if __has_include("secrets.h")
+#include "secrets.h"         // Wi-Fi credentials, git-ignored
+#else
+#error "Copy secrets.example.h to secrets.h and enter your Wi-Fi network"
+#endif
 
-TFT_eSPI tft = TFT_eSPI();       // Invoke custom library
-RF24 radio(2, 15);  //(2,15)
-RF24Network network(radio);
-const std::uint16_t this_node = 00;
-const uint16_t dulce_node = 01;
-const uint16_t weather1_node = 02;
-const uint16_t masterbedroom_node = 03;
-const uint16_t fish_node = 04;
-const uint16_t ashley_node = 05;
-const uint16_t catfeeder1_node = 014;
+//==== RF24 protocol (must match the remote node sketches byte for byte) =================================================
 
-typedef struct  {
-  long isOnline;
-  long isON;
-  float temperature;
-  float humidity;
-  long lastFeeding;
-  long nextFeeding;
-  float weightLastFeeding;
-  float weightNextFeeding;
-} CatFeederInformation;
-
-typedef struct  {
+// Base -> node. instruction1: 0 off, 1 on, 2 pump off with 10 min auto-restart (fish feed), 4 request a status update.
+typedef struct {
   unsigned long instruction1;
   unsigned long instruction2;
 } instructions;
 
-instructions instructionsToSend;
-
-typedef struct  {
-  boolean isOnline;
-  long isON;
-  float temperature;
+// Node -> base. isOnline and lastHeartBeat are also used locally by the base.
+typedef struct {
+  boolean isOnline;            // 4 bytes on the wire (padded), same as the nodes' long
+  long isON;                   // fish node: 0 off, 1 running, 2 feeding
+  float temperature;           // °F
   float humidity;
   long motion;
-  long timerLeft;
+  long timerLeft;              // ms
   float current;
-  unsigned long lastHeartBeat;
-  float F1;
-  float F2;
-  float F3;
-  float F4;
-  float F5;
-  long L1;
-  long L2;
-  long L3;
-  long L4;
-  long L5;
+  unsigned long lastHeartBeat; // millis() of the last message received
+  float F1, F2, F3, F4, F5;    // spare
+  long L1, L2, L3, L4, L5;     // spare
 } contactorStationInformation;
 
-contactorStationInformation DulceRoom;
-contactorStationInformation AshleyRoom;
-contactorStationInformation MasterBedRoom;
-contactorStationInformation FishTank;
-contactorStationInformation CatFeeder;
-contactorStationInformation WeatherStation1;
+static_assert(sizeof(contactorStationInformation) == 72, "RF24 payload must stay 72 bytes to match the nodes");
 
-#include <ESP8266WiFi.h>
-#include <WiFiClient.h>
-#include <ESP8266WiFiMulti.h>
-#include <ESP8266mDNS.h>
-#include <ESP8266WebServer.h>   // Include the WebServer library
-#include <FS.h>
-#include <LittleFS.h>   // Filesystem holding the data/ images (replaces deprecated SPIFFS)
-#include <TFT_eSPI.h>
-#include <Free_Fonts.h>
-//#include <BMP_functions.ino>
+const uint8_t RF24_CHANNEL = 90;
+const uint16_t BASE_NODE = 00;
+const unsigned long HEARTBEAT_TIMEOUT = 70000;  // nodes report every 60 s
 
-ESP8266WiFiMulti wifiMulti;     // Create an instance of the ESP8266WiFiMulti class, called 'wifiMulti'
+enum NodeId { DULCE, WEATHER1, MASTER_BEDROOM, FISH, ASHLEY, CAT_FEEDER, NODE_COUNT };
 
-ESP8266WebServer server(80);    // Create a webserver object that listens for HTTP request on port 80
+struct Node {
+  uint16_t address;   // octal RF24Network address
+  const char *name;
+  contactorStationInformation info;
+};
 
-void handleRoot();              // function prototypes for HTTP handlers
-void handleLED();
-void handleNotFound();
+Node nodes[NODE_COUNT] = {
+  { 01, "Dulce", {} },
+  { 02, "Weather Station 1", {} },
+  { 03, "Master Bedroom", {} },
+  { 04, "Fish tank", {} },
+  { 05, "Ashley", {} },
+  { 014, "Cat Feeder", {} },
+};
 
-int led = 16;
-bool pinStatus = LOW;
-String screen = "main";
+contactorStationInformation &FishTank = nodes[FISH].info;
 
-String getContentType(String filename); // convert the file extension to the MIME type
-bool handleFileRead(String path);       // send the right file to the client (if it exists)
-bool connectedtoWIFI = true;
+//==== Hardware / services ===============================================================================================
 
+TFT_eSPI tft = TFT_eSPI();
+RF24 radio(2, 15);                 // CE = D4, CSN = D8
+RF24Network network(radio);
+
+ESP8266WiFiMulti wifiMulti;
+ESP8266WebServer server(80);
+bool connectedToWifi = false;
+
+WiFiUDP ntpUDP;
+NTPClient timeClient(ntpUDP, "time.nist.gov", -21600, 60000);  // UTC-6
+const unsigned long NTP_REFRESH = 12UL * 60 * 60 * 1000;       // 12 h
+unsigned long lastNtpUpdate;
+char dateText[] = "DATE:00/00/0000";
+
+//==== UI state ==========================================================================================================
+
+enum Screen { SCREEN_MAIN, SCREEN_LIGHTS, SCREEN_FISH_TANK, SCREEN_TEMPERATURES };
+Screen screen = SCREEN_MAIN;
+
+// Colours used by the data/ images; each is exact in RGB565 so drawn areas blend with the bitmaps.
+#define RGB565(r, g, b) ((((r) & 0xF8) << 8) | (((g) & 0xFC) << 3) | ((b) >> 3))
+const uint16_t COLOR_CARD   = RGB565(0x28, 0x28, 0x28);
+const uint16_t COLOR_HEADER = RGB565(0x18, 0x18, 0x18);
+const uint16_t COLOR_TEXT   = RGB565(0xF8, 0xFC, 0xF8);
+const uint16_t COLOR_MUTED  = RGB565(0xA0, 0xA0, 0xA0);
+const uint16_t COLOR_DIM    = RGB565(0x60, 0x60, 0x60);
+const uint16_t COLOR_AMBER  = RGB565(0xF8, 0xB0, 0x20);
+const uint16_t COLOR_GREEN  = RGB565(0x30, 0xD0, 0x70);
+const uint16_t COLOR_RED    = RGB565(0xF8, 0x50, 0x50);
+const uint16_t COLOR_PURPLE = RGB565(0xB0, 0x70, 0xF8);
+
+struct Rect { int16_t x, y, w, h; };
+
+// Main menu: 3x2 grid of tiles (homemenu2.bmp).
+enum MenuItem { NO_MENU_ITEM = -1, MENU_CLIMATE, MENU_FISH_TANK, MENU_LIGHTS, MENU_GARDEN, MENU_GARAGE, MENU_ADD_MODULE };
+
+// Lights and temperature screens: 2x2 grid of room tiles (lightsmenu.bmp, temperatures.bmp); lower right is "back".
+enum Quadrant { NO_QUADRANT = -1, UPPER_LEFT, UPPER_RIGHT, LOWER_LEFT, LOWER_RIGHT };
+const Rect roomTiles[] = { { 6, 34, 151, 97 }, { 163, 34, 151, 97 }, { 6, 137, 151, 97 }, { 163, 137, 151, 97 } };
+
+// Light buttons, indexed by quadrant.
+struct LightButton {
+  NodeId node;
+  const char *label;
+};
+const LightButton lightButtons[] = {
+  { DULCE,          "CHICKEN ROOM" },
+  { MASTER_BEDROOM, "MASTER BEDROOM" },
+  { ASHLEY,         "ASHLEY'S ROOM" },
+};
+
+// Fish tank screen: three status cards along the bottom (FishMenu.bmp).
+const int16_t FISH_CARD_X[] = { 6, 112, 218 };
+const int16_t FISH_CARD_Y = 137, FISH_CARD_W = 96;
+
+const unsigned long TEMPERATURE_REFRESH = 60000;
+const unsigned long CLOCK_REFRESH = 1500;
 unsigned long lastTemperaturePrint;
 unsigned long lastClockUpdate;
 
-
 //************************************************************************************************************************
 void setup(void) {
+  Serial.begin(115200);
   tft.init();
   SPI.begin();
   radio.begin();
-  network.begin(90, this_node);
+  network.begin(RF24_CHANNEL, BASE_NODE);
   radio.setPALevel(RF24_PA_MAX);
   LittleFS.begin();
-  Serial.begin(115200);         // Start the Serial communication to send messages to the computer
 
   uint16_t calData[5] = { 484, 3256, 413, 3253, 7 };
   tft.setTouch(calData);
   tft.setRotation(1);
   tft.fillScreen(TFT_BLACK);
-  tft.setCursor(0, 20);  //coordinates and font number
-  tft.setTextColor(TFT_WHITE, TFT_BLACK);
-  tft.setTextSize(0.5);
-  tft.setFreeFont(FF21);
+  tft.setTextSize(1);
+  tft.setTextColor(COLOR_TEXT);
 
   drawBmp("/startup.bmp", 0, 0);
-  tft.println("Base for Home Automation!");
-  Serial.println('\n');
-  tft.setTextSize(0.1);
+  tft.setFreeFont(FF21);
+  bootMessage("Base for Home Automation");
   tft.setFreeFont(FF17);
 
-  pinMode(4, OUTPUT);
-  pinMode(5, OUTPUT);
-  pinMode(15, OUTPUT);
+  connectWifi();
+  checkAvailabilities();
+  delay(100);
+  showScreen(SCREEN_MAIN, "/homemenu2.bmp", nullptr);
+  if (connectedToWifi) {
+    updateDateTime();
+  }
+}
+//************************************************************************************************************************
+void loop(void) {
+  if (screen == SCREEN_TEMPERATURES && millis() - lastTemperaturePrint > TEMPERATURE_REFRESH) {
+    printTemperatures();
+  }
+  if (millis() - lastNtpUpdate > NTP_REFRESH) {
+    updateDateTime();
+  }
+  server.handleClient();
+  MDNS.update();
 
-  wifiMulti.addAP("NETGEAR50", "REMOVED_PASSWORD");   // add Wi-Fi networks you want to connect to
+  network.update();
+  while (network.available()) {
+    contactorStationInformation message;
+    RF24NetworkHeader header;
+    network.read(header, &message, sizeof(message));
+    handleNodeMessage(header.from_node, message);
+  }
 
-  tft.print("Connecting ...");
-  Serial.print("Connecting ...");
-  int i = 0;
-  unsigned long timeOUT = millis();
-  while (wifiMulti.run() != WL_CONNECTED) { // Wait for the Wi-Fi to connect: scan for Wi-Fi networks, and connect to the strongest of the networks above
+  uint16_t x = 0, y = 0;
+  bool pressed = tft.getTouch(&x, &y);
+  // The touch controller and the radio share the SPI bus; restarting SPI keeps the radio working.
+  SPI.end();
+  delay(100);
+  SPI.begin();
+  if (pressed) {
+    handleTouch(x, y);
+  }
+
+  checkHeartBeats();
+  updateHeaderClock();
+}
+
+//==== Wi-Fi, web server, NTP ============================================================================================
+
+// Prints one line of boot progress on the startup screen.
+int16_t bootTextY = 26;
+void bootMessage(const String &message) {
+  tft.setCursor(12, bootTextY);
+  tft.print(message);
+  bootTextY += 18;
+}
+//************************************************************************************************************************
+void connectWifi() {
+  for (const WifiNetwork &network : WIFI_NETWORKS) {
+    wifiMulti.addAP(network.ssid, network.password);
+  }
+
+  bootMessage("Connecting ");
+  Serial.print(F("Connecting ..."));
+  unsigned long start = millis();
+  while (wifiMulti.run() != WL_CONNECTED) {
+    if (millis() - start > 10000) {
+      bootMessage("Wi-Fi not available");
+      Serial.println(F("\nWi-Fi not available"));
+      return;
+    }
     delay(250);
     Serial.print('.');
     tft.print('.');
-    if (millis() - timeOUT > 10000) {
-      connectedtoWIFI = false;
-      break ;
-    }
   }
-  if (connectedtoWIFI) {
-    Serial.println('\n');
-    tft.println('\n');
-    tft.print("Connected to ");
-    Serial.print("Connected to ");
-    tft.println(WiFi.SSID());
-    Serial.println(WiFi.SSID());
-    tft.print("IP address:\t");// Tell us what network we're connected to
-    Serial.print("IP address:\t");
-    tft.println(WiFi.localIP());
-    Serial.println(WiFi.localIP());           // Send the IP address of the ESP8266 to the computer
+  connectedToWifi = true;
 
-    if (MDNS.begin("homeautomation")) {              // Start the mDNS responder for esp8266.local
-    } else {
-      tft.println("Error setting up MDNS responder!");
-    }
-    server.on("/", handleRoot);               // Call the 'handleRoot' function when a client requests URI "/"
-    server.on("/LED", HTTP_POST, handleLED);  // Call the 'handleLED' function when a POST request is made to URI "/LED"
-    server.onNotFound([]() {                              // If the client requests any URI
-      if (!handleFileRead(server.uri()))                  // send it if it exists
-        server.send(404, "text/plain", "404: Not Found"); // otherwise, respond with a 404 (Not Found) error
-    });
-    server.begin();                           // Actually start the server
-    Serial.println("HTTP server started");
-  }
-  checkAvailabilities();
-  delay(100);
-  drawBmp("/homemenu2.bmp", 0, 0);
-  if (connectedtoWIFI) {
-    drawBmp("/wifi.bmp", 0, 0);
-    GetDateTime();
-  }
-  else {
-    drawBmp("/wifi_off.bmp", 0, 0);
-  }
-  tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-  
-}
-//***********************************************************************************************************************
-void UpdateClocks() {
-    tft.setTextSize(0.1);
-    tft.setFreeFont(FF17);
-    tft.setTextColor(TFT_BLACK);
-   
-    if (millis() - lastClockUpdate > 1500) {
-        lastClockUpdate = millis();
-        if (screen == "fishtankmenu") {
-            tft.setCursor(40, 20);
-            tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-            tft.print(Date); tft.print("  "); tft.print(timeClient.getFormattedTime());
-        }
-    }
-}
+  bootMessage("Connected to " + WiFi.SSID());
+  bootMessage("IP address: " + WiFi.localIP().toString());
+  Serial.printf("\nConnected to %s, IP %s\n", WiFi.SSID().c_str(), WiFi.localIP().toString().c_str());
 
-//***********************************************************************************************************************
-void CheckHeartBeats() {
-    if (millis()-(FishTank.lastHeartBeat*2) > 70000) {
-        FishTank.isOnline = 0;
-        if (screen == "fishtankmenu") {
-            PrintFishTankInfo();
-        }
+  if (!MDNS.begin("homeautomation")) {
+    bootMessage("Error setting up mDNS");
+  }
+  server.on("/", handleRoot);
+  server.on("/LED", HTTP_POST, handleLED);
+  server.onNotFound([]() {
+    if (!handleFileRead(server.uri())) {
+      server.send(404, "text/plain", "404: Not Found");
     }
+  });
+  server.begin();
+  Serial.println(F("HTTP server started"));
 }
 //************************************************************************************************************************
-void GetDateTime() {
-    //Gets the date and time from the internet
-    timeClient.update();
-    unsigned long unix_epoch = timeClient.getEpochTime();    // Get Unix epoch time from the NTP server
-
-    second_ = second(unix_epoch);
-    if (last_second != second_) {
-
-        minute_ = minute(unix_epoch);
-        hour_ = hour(unix_epoch);
-        day_ = day(unix_epoch);
-        month_ = month(unix_epoch);
-        year_ = year(unix_epoch);
-
-        Time[12] = second_ % 10 + 48;
-        Time[11] = second_ / 10 + 48;
-        Time[9] = minute_ % 10 + 48;
-        Time[8] = minute_ / 10 + 48;
-        Time[6] = hour_ % 10 + 48;
-        Time[5] = hour_ / 10 + 48;
-
-        Date[5] = day_ / 10 + 48;
-        Date[6] = day_ % 10 + 48;
-        Date[8] = month_ / 10 + 48;
-        Date[9] = month_ % 10 + 48;
-        Date[13] = (year_ / 10) % 10 + 48;
-        Date[14] = year_ % 10 % 10 + 48;
-    }
-    Serial.print(Date); Serial.print(" "); Serial.println(Time);
-    Serial.println(timeClient.getDay());
-    Serial.println(timeClient.getHours());
-    Serial.println(timeClient.getMinutes());
-    Serial.println(timeClient.getSeconds());
-    lastRealTime = millis();
+void updateDateTime() {
+  timeClient.update();
+  time_t now = timeClient.getEpochTime();
+  snprintf(dateText, sizeof(dateText), "DATE:%02d/%02d/%04d", day(now), month(now), year(now));
+  Serial.print(dateText); Serial.print(' '); Serial.println(timeClient.getFormattedTime());
+  lastNtpUpdate = millis();
 }
-//************************************************************************************************************************
-
-void checkAvailabilities() {
-
-  bool ok;
-  instructionsToSend.instruction1 = 4;
-
-  RF24NetworkHeader headerSend(dulce_node);
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-    DulceRoom.isOnline = true;
-    DulceRoom.lastHeartBeat = millis();
-  }
-
-  headerSend.to_node = ashley_node;
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-    AshleyRoom.isOnline = true;
-    AshleyRoom.lastHeartBeat = millis();
-  }
-
-  headerSend.to_node = masterbedroom_node;
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-    MasterBedRoom.isOnline = true;
-    MasterBedRoom.lastHeartBeat = millis();
-  }
-
-  headerSend.to_node = fish_node;
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-    FishTank.isOnline = true;
-    FishTank.lastHeartBeat = millis();
-  }
-
-  headerSend.to_node = weather1_node;
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-    WeatherStation1.isOnline = true;
-    WeatherStation1.lastHeartBeat = millis();
-  }
-
-  headerSend.to_node = catfeeder1_node;
-  if (network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend))) {
-      CatFeeder.isOnline = true;
-      CatFeeder.lastHeartBeat = millis();
-  }
-
-  if (millis() - FishTank.lastHeartBeat > 61000) {
-      FishTank.isOnline = false;
-  }
-  if (millis() - DulceRoom.lastHeartBeat > 61000) {
-      DulceRoom.isOnline = false;
-  }
-  if (millis() - AshleyRoom.lastHeartBeat > 61000) {
-      AshleyRoom.isOnline = false;
-  }
-  if (millis() - MasterBedRoom.lastHeartBeat > 61000) {
-      MasterBedRoom.isOnline = false;
-  }
-  if (millis() - WeatherStation1.lastHeartBeat > 61000) {
-      WeatherStation1.isOnline = false;
-  }
-  if (millis() - CatFeeder.lastHeartBeat > 61000) {
-      CatFeeder.isOnline = false;
-  }
-
-
-  Serial.print("Dulce is: "); Serial.println(DulceRoom.isOnline);
-  Serial.print("Ashley is: "); Serial.println(AshleyRoom.isOnline);
-  Serial.print("Fish tank is: "); Serial.println(FishTank.isOnline);
-  Serial.print("Master Bedroom is: "); Serial.println(MasterBedRoom.isOnline);
-  Serial.print("Weather Station 1 is: "); Serial.println(WeatherStation1.isOnline);
-  Serial.print("Cat Feeder is: "); Serial.println(CatFeeder.isOnline);
-}
-//************************************************************************************************************************
-void handleButtonPressed(long x, long y) {
-  tft.setCursor(40, 20);
-
-  tft.setTextSize(0.1);
-  tft.setFreeFont(FF17);
-  tft.setTextColor(TFT_BLACK);
-
-  Serial.println("Pressed");
-  if (screen == "main") {
-    handleButtonsMainScreen(x, y);
-  }
-  else if (screen == "lightsmenu") {
-    handleButtonsLightsMenu(x, y);
-  }
-  else if (screen == "fishtankmenu") {
-    handleButtonsFishTankMenu(x, y);
-  }
-  else if (screen == "temperaturesmenu") {
-    handleButtonsTemperaturesMenu(x, y);
-  }
-}
-//************************************************************************************************************************
-void handleButtonsLightsMenu(long x, long y) {
-  tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-  if (x > 0 && x < 157 && y > 29 && y < 124) {
-    //UPPER LEFT BUTTON
-    tft.print("LIGHT ON CHICKEN ROOM");
-    if (DulceRoom.isON == false) {
-      instructionsToSend.instruction1 = 1;
-      drawBmp("/offbutton.bmp", 99, 55);
-    }
-    else {
-      instructionsToSend.instruction1 = 0;
-      drawBmp("/onbutton.bmp", 99, 55);
-    }
-    if (!SendMessageRF24(dulce_node)) {
-      drawBmp("/offline.bmp", 99, 55);
-      DulceRoom.isOnline = false;
-    }
-  }
-  else if ( x > 165 && x < 321 && y > 29 && y < 134) {
-    //UPPER RIGHT BUTTON
-    tft.print("LIGHT ON MASTER BEDROOM");
-    if (MasterBedRoom.isON == false) {
-      instructionsToSend.instruction1 = 1;
-      drawBmp("/offbutton.bmp", 257, 55);
-    }
-    else {
-      instructionsToSend.instruction1 = 0;
-      drawBmp("/onbutton.bmp", 257, 55);
-    }
-    if (!SendMessageRF24(masterbedroom_node)) {
-      drawBmp("/offline.bmp", 257, 55);
-      MasterBedRoom.isOnline = false;
-    }
-  }
-  else if ( x > 0 && x < 157 && y > 135 && y < 241) {
-    //LOWER LEFT BUTTON
-    tft.print("LIGHT ON ASHLEY ROOM");
-    if (AshleyRoom.isON == false) {
-      instructionsToSend.instruction1 = 1;
-      drawBmp("/offbutton.bmp", 99, 158);
-      AshleyRoom.isON = true;
-    }
-    else {
-      instructionsToSend.instruction1 = 0;
-      drawBmp("/onbutton.bmp", 99, 158);
-      AshleyRoom.isON = false;
-    }
-    if (!SendMessageRF24(ashley_node)) {
-      drawBmp("/offline.bmp", 99, 158);
-      AshleyRoom.isOnline = false;
-    }
-  }
-  else if ( x > 165 && x < 321 && y > 140 && y < 241) {
-    //LOWER RIGHT BUTTON
-    screen = "main";
-    drawBmp("/homemenu2.bmp", 0, 0);
-    if (connectedtoWIFI) {
-      drawBmp("/wifi.bmp", 0, 0);
-    }
-    else {
-      drawBmp("/wifi_off.bmp", 0, 0);
-    }
-    tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-    tft.setTextSize(0.1);
-    tft.setFreeFont(FF17);
-    tft.setTextColor(TFT_BLACK);
-    tft.print("MAIN MENU");
-  }
-}
-//************************************************************************************************************************
-void handleButtonsMainScreen(long x, long y) {
-  tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-  tft.setTextSize(0.1);
-  tft.setFreeFont(FF17);
-  tft.setTextColor(TFT_BLACK);
-  if (x > 0 && x < 157 && y > 29 && y < 124) {
-    //Temperature Button
-    tft.print("TEMPERATURE BUTTON");
-    screen = "temperaturesmenu";
-    drawBmp("/lightsmenu.bmp", 0, 0);
-    if (connectedtoWIFI) {
-      drawBmp("/wifi.bmp", 0, 0);
-    }
-    else {
-      drawBmp("/wifi_off.bmp", 0, 0);
-    }
-    tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-    tft.setCursor(40, 20);  //coordinates and font number
-    tft.print("TEMPERATURE VIEW");
-    PrintTemperatures1();
-
-  }
-  else if ( x > 165 && x < 321 && y > 29 && y < 134) {
-    //HOME Button
-    tft.print("HOME BUTTON");
-  }
-  else if ( x > 0 && x < 157 && y > 135 && y < 241) {
-    //FISH BUTTON
-    
-    drawBmp("/FishMenu.bmp", 0, 0);
-    if (connectedtoWIFI) {
-        drawBmp("/wifi.bmp", 0, 0);
-    }
-    else {
-        drawBmp("/wifi_off.bmp", 0, 0);
-    }
-    tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-    tft.print(Date); tft.print("  "); tft.print(timeClient.getFormattedTime());
-    PrintFishTankInfo();
-    screen = "fishtankmenu";
-
-    instructionsToSend.instruction1 = 4;
-    instructionsToSend.instruction2 = 1;
-    SendMessageRF24(fish_node);
-  }
-  else if ( x > 165 && x < 321 && y > 140 && y < 241) {
-    //LIGHT BUTTON
-    checkAvailabilities();
-    screen = "lightsmenu";
-    drawBmp("/lightsmenu.bmp", 0, 0);
-    if (connectedtoWIFI) {
-      drawBmp("/wifi.bmp", 0, 0);
-    }
-    else {
-      drawBmp("/wifi_off.bmp", 0, 0);
-    }
-    tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-    tft.print("LIGHT MENU");
-    DrawLigthButtons();
-  }
-}
-//************************************************************************************************************************
-void PrintTemperatures1() {
-  //checkAvailabilities();
-  //Change font size and color
-  tft.setTextSize(1);
-  tft.setFreeFont(FF42);
-  tft.setTextColor(TFT_BLUE);
-  //UPPER LEFT
-  tft.fillRect(100, 45, 50, 80, TFT_WHITE);
-  tft.setCursor(100, 75);
-  tft.println(DulceRoom.temperature);
-  tft.setCursor(100, 100);
-  tft.print("   F");
-  // UPPER RIGHT
-  tft.fillRect(260, 45, 50, 80, TFT_WHITE);
-  tft.setCursor(262, 75);
-  tft.println(FishTank.temperature);
-  tft.setCursor(262, 100);
-  tft.print("   F");
-  //LOWER LEFT
-  tft.fillRect(100, 150, 50, 80, TFT_WHITE);
-  tft.setCursor(100, 185);
-  tft.println(AshleyRoom.temperature);
-  tft.setCursor(100, 210);
-  tft.print("   F");
-  //back to normal font and color
-  tft.setTextSize(0.1);
-  tft.setFreeFont(FF17);
-  tft.setTextColor(TFT_BLACK);
-  tft.setCursor(40, 20);  //coordinates and font number
-  lastTemperaturePrint = millis();
-}
-//************************************************************************************************************************
-void handleButtonsTemperaturesMenu(long x, long y) {
-  tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-  if (x > 0 && x < 157 && y > 29 && y < 124) {
-    //UPPER LEFT BUTTON
-    tft.print("TEMP ON CHICKEN ROOM");
-
-  }
-  else if ( x > 165 && x < 321 && y > 29 && y < 134) {
-    //UPPER RIGHT BUTTON
-    tft.print("TEMP ON FISH TANK");
-
-  }
-  else if ( x > 0 && x < 157 && y > 135 && y < 241) {
-    //LOWER LEFT BUTTON
-    tft.print("TEMP ON ASHLEY ROOM");
-
-  }
-  else if ( x > 165 && x < 321 && y > 140 && y < 241) {
-    //LOWER RIGHT BUTTON
-    screen = "main";
-    drawBmp("/homemenu2.bmp", 0, 0);
-    if (connectedtoWIFI) {
-      drawBmp("/wifi.bmp", 0, 0);
-    }
-    else {
-      drawBmp("/wifi_off.bmp", 0, 0);
-    }
-    tft.print("MAIN MENU");
-    tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-  }
-}
-//************************************************************************************************************************
-void DrawLigthButtons() {
-  if (AshleyRoom.isOnline) {
-    if (AshleyRoom.isON) {
-      drawBmp("/offbutton.bmp", 99, 158);
-    }
-    else {
-      drawBmp("/onbutton.bmp", 99, 158);
-    }
-  }
-  else {
-    drawBmp("/offline.bmp", 99, 158);
-  }
-  if (DulceRoom.isOnline) {
-    if (DulceRoom.isON) {
-      drawBmp("/offbutton.bmp", 99, 55);
-    }
-    else {
-      drawBmp("/onbutton.bmp", 99, 55);
-    }
-  }
-  else {
-    drawBmp("/offline.bmp", 99, 55);
-  }
-  if (MasterBedRoom.isOnline) {
-    if (MasterBedRoom.isON) {
-      drawBmp("/offbutton.bmp", 257, 55);
-    }
-    else {
-      drawBmp("/onbutton.bmp", 257, 55);
-    }
-  }
-  else {
-    drawBmp("/offline.bmp", 257, 55);
-  }
-} //End Void
-
 //************************************************************************************************************************
 void handleRoot() {
   server.send(200, "text/html", "<form action=\"/LED\" method=\"POST\"><input type=\"submit\" value=\"Toggle LED\"></form>");
 }
 //************************************************************************************************************************
-void handleLED() {                          // If a POST request is made to URI /LED
-  if (pinStatus == LOW) {
-    pinStatus = HIGH;
-    instructionsToSend.instruction1 = 1;
-    SendMessageRF24(fish_node);
-  }
-  else {
-    pinStatus = LOW;
-    instructionsToSend.instruction1 = 0;
-    SendMessageRF24(fish_node);
-  }
-
-  server.sendHeader("Location", "/");       // Add a header to respond with a new location for the browser to go to the home page again
-  server.send(303);                         // Send it back to the browser with an HTTP status 303 (See Other) to redirect
-  Serial.print("Status changed...");
-  Serial.println(pinStatus);
-  tft.print("Status changed...");
-  tft.println(pinStatus);
+// POST /LED toggles the fish tank pump.
+void handleLED() {
+  bool turnOn = (FishTank.isON == 0);
+  sendInstruction(nodes[FISH], turnOn ? 1 : 0, 0);
+  server.sendHeader("Location", "/");
+  server.send(303);
+  Serial.print(F("Fish pump requested: ")); Serial.println(turnOn ? F("on") : F("off"));
 }
 //************************************************************************************************************************
-void handleNotFound() {
-  server.send(404, "text/plain", "404: Not found"); // Send HTTP status 404 (Not Found) when there's no handler for the URI in the request
+bool handleFileRead(String path) {
+  Serial.print(F("handleFileRead: ")); Serial.println(path);
+  if (path.endsWith("/")) path += "index.html";
+  if (!LittleFS.exists(path)) {
+    Serial.println(F("\tFile Not Found"));
+    return false;
+  }
+  fs::File file = LittleFS.open(path, "r");
+  server.streamFile(file, getContentType(path));
+  file.close();
+  return true;
 }
 //************************************************************************************************************************
-bool SendMessageRF24(const uint16_t destination_node) {
-
-  RF24NetworkHeader headerSend(destination_node);
-  bool ok = network.write(headerSend, &instructionsToSend, sizeof(instructionsToSend));
-  if (ok == false) {
-    //tft.println("Failed to send.");
-    Serial.println("Failed to send.");
+String getContentType(const String &filename) {
+  static const char *const types[][2] = {
+    { ".htm",  "text/html" },
+    { ".html", "text/html" },
+    { ".css",  "text/css" },
+    { ".js",   "application/javascript" },
+    { ".png",  "image/png" },
+    { ".gif",  "image/gif" },
+    { ".jpg",  "image/jpeg" },
+    { ".ico",  "image/x-icon" },
+    { ".xml",  "text/xml" },
+    { ".pdf",  "application/x-pdf" },
+    { ".zip",  "application/x-zip" },
+    { ".gz",   "application/x-gzip" },
+  };
+  for (const auto &type : types) {
+    if (filename.endsWith(type[0])) return type[1];
   }
-  else {
-    Serial.println("Sent data.");
-  }
-
-  return ok;
-}
-
-//************************************************************************************************************************
-bool handleFileRead(String path) { // send the right file to the client (if it exists)
-  Serial.println("handleFileRead: " + path);
-  if (path.endsWith("/")) path += "index.html";         // If a folder is requested, send the index file
-  String contentType = getContentType(path);            // Get the MIME type
-  if (LittleFS.exists(path)) {                            // If the file exists
-    fs::File file = LittleFS.open(path, "r");                 // Open it
-    size_t sent = server.streamFile(file, contentType); // And send it to the client
-    file.close();                                       // Then close the file again
-    return true;
-  }
-  Serial.println("\tFile Not Found");
-  return false;                                         // If the file doesn't exist, return false
-}
-//************************************************************************************************************************
-String getContentType(String filename) {
-  if (filename.endsWith(".htm")) return "text/html";
-  else if (filename.endsWith(".html")) return "text/html";
-  else if (filename.endsWith(".css")) return "text/css";
-  else if (filename.endsWith(".js")) return "application/javascript";
-  else if (filename.endsWith(".png")) return "image/png";
-  else if (filename.endsWith(".gif")) return "image/gif";
-  else if (filename.endsWith(".jpg")) return "image/jpeg";
-  else if (filename.endsWith(".ico")) return "image/x-icon";
-  else if (filename.endsWith(".xml")) return "text/xml";
-  else if (filename.endsWith(".pdf")) return "application/x-pdf";
-  else if (filename.endsWith(".zip")) return "application/x-zip";
-  else if (filename.endsWith(".gz")) return "application/x-gzip";
   return "text/plain";
 }
-//************************************************************************************************************************
-void handleButtonsFishTankMenu(long x, long y) {
-    if (x > 110 && x < 320 && y > 29 && y < 125) {
-        //FEED THE FISH BUTTON
-        instructionsToSend.instruction1 = 2;
-        SendMessageRF24(fish_node);
 
-    }
-    else  if (x > 0 && x < 100 && y > 29 && y < 125) {
-        //RETURN TO SCREEN BUTTON (FISH LOGO)
-        
-        screen = "main";
-        drawBmp("/homemenu2.bmp", 0, 0);
-        if (connectedtoWIFI) {
-            drawBmp("/wifi.bmp", 0, 0);
-        }
-        else {
-            drawBmp("/wifi_off.bmp", 0, 0);
-        }
-        tft.setTextSize(0.1);
-        tft.setFreeFont(FF17);
-        tft.setTextColor(TFT_BLACK);
-        tft.print("MAIN MENU");
-        tft.fillRect(40, 0, 280, 28, TFT_WHITE);
-    }
+//==== RF24 nodes ========================================================================================================
+
+bool sendInstruction(const Node &node, unsigned long instruction1, unsigned long instruction2) {
+  instructions message = { instruction1, instruction2 };
+  RF24NetworkHeader header(node.address);
+  bool ok = network.write(header, &message, sizeof(message));
+  Serial.print(ok ? F("Sent data to ") : F("Failed to send to ")); Serial.println(node.name);
+  return ok;
 }
 //************************************************************************************************************************
-void PrintFishTankInfo() {
-    //checkAvailabilities();
-    //Change font size and color
-    tft.setTextSize(0.5);
-    tft.setFreeFont(FF42);
-    tft.setTextColor(TFT_BLACK);
-    tft.fillRect(155, 123, 93, 114, TFT_WHITE);
-    tft.fillRect(234, 150, 86, 90, TFT_WHITE);
-    if (FishTank.isOnline == true) {
-        //print temperature
-        tft.setCursor(160, 160);
-        tft.print(FishTank.temperature); tft.println(" F");
-        
-        //print pump status
-        tft.setCursor(160, 190);
-        if (FishTank.isON == 1) {
-            tft.setTextColor(TFT_DARKGREEN);
-            tft.println("Running");
-            tft.setTextColor(TFT_BLACK);
-        }
-        else if(FishTank.isON == 0){
-            tft.setTextColor(TFT_RED);
-            tft.print("Off");
-            tft.setTextColor(TFT_BLACK);
-        }
-        else if (FishTank.isON == 2) {
-            tft.setTextColor(TFT_PURPLE);
-            tft.print("Feeding");
-            tft.setTextColor(TFT_BLACK);
-        }
-        
-        //print feeding timer
-        tft.setCursor(160, 220);
-        float x; x = FishTank.timerLeft / 1000;
-        tft.print(x); tft.print(" sec");
-    }
-    else {
-        tft.setCursor(160, 160);
-        tft.println("NA");
-
-        tft.setCursor(160, 190);
-        tft.println("Offline");
-
-        tft.setCursor(160, 220);
-        tft.print("NA");
-    }
- 
-   
-}
-
-//************************************************************************************************************************
-void HandleFishNodeMessage(contactorStationInformation Received) {
-  FishTank = Received;
-  FishTank.isOnline = true;
-  Serial.print("Data Size: "); Serial.println(sizeof(Received));
-  Serial.print(F("isON: ")); Serial.println(FishTank.isON);
-  Serial.print(F("Temperature: ")); Serial.println(FishTank.temperature);
-  Serial.print(F("Humidity: ")); Serial.println(FishTank.humidity);
-  Serial.print(F("Motion: ")); Serial.println(FishTank.motion);
-  Serial.print(F("Timer Left: ")); Serial.println(FishTank.timerLeft);
-
-  if (screen == "temperaturesmenu") {
-    PrintTemperatures1();
-   
+Node *findNode(uint16_t address) {
+  for (Node &node : nodes) {
+    if (node.address == address) return &node;
   }
-  if (screen == "fishtankmenu") {
-      Serial.println(F("Printing in Fish Screen"));
-      PrintFishTankInfo();
+  return nullptr;
+}
+//************************************************************************************************************************
+void handleNodeMessage(uint16_t from, const contactorStationInformation &message) {
+  Node *node = findNode(from);
+  if (!node) {
+    Serial.print(F("Message from unknown node ")); Serial.println(from, OCT);
+    return;
+  }
+  node->info = message;
+  node->info.isOnline = true;
+  node->info.lastHeartBeat = millis();
+
+  Serial.print(F("Received from ")); Serial.println(node->name);
+  Serial.print(F("  isON: ")); Serial.println(message.isON);
+  Serial.print(F("  Temperature: ")); Serial.println(message.temperature);
+  Serial.print(F("  Humidity: ")); Serial.println(message.humidity);
+  Serial.print(F("  Motion: ")); Serial.println(message.motion);
+  Serial.print(F("  Timer Left: ")); Serial.println(message.timerLeft);
+
+  refreshNodeOnScreen(*node);
+}
+//************************************************************************************************************************
+// Redraws whatever the active screen shows about this node.
+void refreshNodeOnScreen(const Node &node) {
+  if (screen == SCREEN_TEMPERATURES) {
+    printTemperatures();
+  }
+  else if (screen == SCREEN_FISH_TANK && &node == &nodes[FISH]) {
+    printFishTankInfo();
+  }
+  else if (screen == SCREEN_LIGHTS) {
+    for (uint8_t i = 0; i < 3; i++) {
+      if (&nodes[lightButtons[i].node] == &node) drawLightButton((Quadrant)i);
+    }
   }
 }
 //************************************************************************************************************************
-void HandleCatFeeder1NodeMessage(contactorStationInformation Received) {
-  CatFeeder = Received;
-  if (screen == "temperaturesmenu") {
-    PrintTemperatures1();
-    Serial.print(F("isON: ")); Serial.println(FishTank.isON);
-    Serial.print(F("Temperature: ")); Serial.println(FishTank.temperature);
-    Serial.print(F("Humidity: ")); Serial.println(FishTank.humidity);
-    Serial.print(F("Motion: ")); Serial.println(FishTank.motion);
+// Asks every node for a status update and marks the ones that don't answer (and have gone quiet) offline.
+void checkAvailabilities() {
+  for (Node &node : nodes) {
+    if (sendInstruction(node, 4, 0)) {
+      node.info.isOnline = true;
+      node.info.lastHeartBeat = millis();
+    }
+    else if (millis() - node.info.lastHeartBeat > HEARTBEAT_TIMEOUT) {
+      node.info.isOnline = false;
+    }
+    Serial.print(node.name); Serial.print(F(" is: ")); Serial.println(node.info.isOnline ? F("online") : F("offline"));
   }
 }
 //************************************************************************************************************************
-void HandleDulceNodeMessage(contactorStationInformation Received) {
-    DulceRoom = Received;
-  if (screen == "temperaturesmenu") {
-    PrintTemperatures1();
-  }
-}
-//************************************************************************************************************************
-void HandleAshleyNodeMessage(contactorStationInformation Received) {
-  Serial.println("Received from Ashley");
-  AshleyRoom = Received;
-  if (screen == "temperaturesmenu" ) {
-    PrintTemperatures1();
-  }
-
-  Serial.print("isON: "); Serial.println(AshleyRoom.isON);
-  Serial.print("Temperature: "); Serial.println(Received.temperature);
-  Serial.print("Humidity: "); Serial.println(AshleyRoom.humidity);
-  Serial.print("Motion: "); Serial.println(AshleyRoom.motion);
-}
-//************************************************************************************************************************
-void HandleMasterBedroomNodeMessage(contactorStationInformation Received) {
-  MasterBedRoom = Received;
-  if (screen == "temperaturesmenu"  ) {
-    PrintTemperatures1();
-  }
-}
-//************************************************************************************************************************
-void HandleWeather1NodeMessage(contactorStationInformation Received) {
-  WeatherStation1 = Received;
-  if (screen == "temperaturesmenu" ) {
-    PrintTemperatures1();
+void checkHeartBeats() {
+  for (Node &node : nodes) {
+    if (node.info.isOnline && millis() - node.info.lastHeartBeat > HEARTBEAT_TIMEOUT) {
+      node.info.isOnline = false;
+      Serial.print(node.name); Serial.println(F(" went offline"));
+      refreshNodeOnScreen(node);
+    }
   }
 }
 
-//************************************************************************************************************************
-void loop(void) {
-    if (millis() - lastTemperaturePrint > 60000 && screen == "temperaturesmenu") {
-        PrintTemperatures1();
-    }
-    if (millis() - lastRealTime > 43200000) {
-        GetDateTime();
-    }
-    server.handleClient();                    // Listen for HTTP requests from clients
-    network.update();
-    MDNS.update();
-    while (network.available()) {
-        contactorStationInformation receivedInstructions;
-        RF24NetworkHeader headerReceive;
-        network.read(headerReceive, &receivedInstructions, sizeof(receivedInstructions));
-        Serial.print("Network Available: "); Serial.println(headerReceive.from_node);
-        if (headerReceive.from_node == fish_node) {
-            HandleFishNodeMessage(receivedInstructions);
-            FishTank.lastHeartBeat = millis();
-            FishTank.isOnline = true;
-        }
-        else if (headerReceive.from_node == dulce_node) {
-            HandleDulceNodeMessage(receivedInstructions);
-            DulceRoom.lastHeartBeat = millis();
-            DulceRoom.isOnline = true;
-        }
-        else if (headerReceive.from_node == ashley_node) {
-            HandleAshleyNodeMessage(receivedInstructions);
-            AshleyRoom.lastHeartBeat = millis();
-            AshleyRoom.isOnline = true;
-        }
-        else if (headerReceive.from_node == masterbedroom_node) {
-            HandleMasterBedroomNodeMessage(receivedInstructions);
-            MasterBedRoom.lastHeartBeat = millis();
-            MasterBedRoom.isOnline = true;
-        }
-        else if (headerReceive.from_node == weather1_node) {
-            HandleWeather1NodeMessage(receivedInstructions);
-            WeatherStation1.lastHeartBeat = millis();
-            WeatherStation1.isOnline = true;
-        }
-        else if (headerReceive.from_node == catfeeder1_node) {
-            HandleCatFeeder1NodeMessage(receivedInstructions);
-            CatFeeder.lastHeartBeat = millis();
-            CatFeeder.isOnline = true;
-        }
-    }
-    uint16_t x = 0, y = 0; // To store the touch coordinates
-    boolean pressed = tft.getTouch(&x, &y);
-    SPI.end();
-    delay(100);
-    SPI.begin();
-    if (pressed) {
-        handleButtonPressed(x, y);
-    }
-    CheckHeartBeats();
-    UpdateClocks();
+//==== Screens ===========================================================================================================
 
+void setHeaderFont() {
+  tft.setTextSize(1);
+  tft.setFreeFont(FF17);
+  tft.setTextColor(COLOR_TEXT);
+}
+//************************************************************************************************************************
+// Clears the header bar right of the wifi icon and leaves the cursor ready to print in it.
+void clearHeader() {
+  tft.fillRect(42, 0, 278, 28, COLOR_HEADER);
+  setHeaderFont();
+  tft.setCursor(48, 19);
+}
+//************************************************************************************************************************
+void printHeader(const String &title) {
+  clearHeader();
+  tft.print(title);
+}
+//************************************************************************************************************************
+void printHeaderClock() {
+  printHeader(String(dateText) + "  " + timeClient.getFormattedTime());
+}
+//************************************************************************************************************************
+void showScreen(Screen newScreen, const char *background, const char *title) {
+  screen = newScreen;
+  drawBmp(background, 0, 0);
+  drawBmp(connectedToWifi ? "/wifi.bmp" : "/wifi_off.bmp", 0, 0);
+  clearHeader();
+  if (title) tft.print(title);
+}
+//************************************************************************************************************************
+void showMainScreen() {
+  showScreen(SCREEN_MAIN, "/homemenu2.bmp", "MAIN MENU");
+}
+//************************************************************************************************************************
+void updateHeaderClock() {
+  if (millis() - lastClockUpdate > CLOCK_REFRESH) {
+    lastClockUpdate = millis();
+    if (screen == SCREEN_FISH_TANK) {
+      printHeaderClock();
+    }
+  }
+}
+//************************************************************************************************************************
+void drawCenteredText(const String &text, int16_t cx, int16_t cy, const GFXfont *font, uint16_t color) {
+  tft.setFreeFont(font);
+  tft.setTextColor(color);
+  tft.setTextDatum(MC_DATUM);
+  tft.drawString(text, cx, cy);
+  tft.setTextDatum(TL_DATUM);
+}
+//************************************************************************************************************************
+// Big whole-degree temperature with a small °F, centred on cx,cy; "--" when the node is offline.
+void drawTemperature(const contactorStationInformation &info, int16_t cx, int16_t cy) {
+  if (!info.isOnline) {
+    drawCenteredText("--", cx, cy, FF23, COLOR_DIM);
+    return;
+  }
+  String value(lround(info.temperature));
+  tft.setFreeFont(FF23);
+  int16_t width = tft.textWidth(value);
+  int16_t left = cx - (width + 16) / 2;
+  tft.setTextColor(COLOR_TEXT);
+  tft.setTextDatum(ML_DATUM);
+  tft.drawString(value, left, cy);
+  tft.drawCircle(left + width + 6, cy - 11, 2, COLOR_MUTED);   // the fonts have no ° glyph
+  tft.setFreeFont(FF17);
+  tft.setTextColor(COLOR_MUTED);
+  tft.drawString("F", left + width + 10, cy - 7);
+  tft.setTextDatum(TL_DATUM);
+}
+//************************************************************************************************************************
+void printTemperatures() {
+  static const NodeId shown[] = { DULCE, FISH, ASHLEY };   // upper left, upper right, lower left
+  for (uint8_t i = 0; i < 3; i++) {
+    const Rect &tile = roomTiles[i];
+    tft.fillRect(tile.x + 8, tile.y + 42, tile.w - 16, 48, COLOR_CARD);
+    drawTemperature(nodes[shown[i]].info, tile.x + tile.w / 2, tile.y + 68);
+  }
+  setHeaderFont();
+  lastTemperaturePrint = millis();
+}
+//************************************************************************************************************************
+// Power button (state: lit = on) at the right of the tile, state text at the bottom left.
+void drawLightButton(Quadrant quadrant) {
+  const Rect &tile = roomTiles[quadrant];
+  const contactorStationInformation &info = nodes[lightButtons[quadrant].node].info;
+  const char *image = !info.isOnline ? "/offline.bmp" : info.isON ? "/onbutton.bmp" : "/offbutton.bmp";
+  drawBmp(image, tile.x + tile.w - 64, tile.y + 33);
+
+  tft.fillRect(tile.x + 8, tile.y + 62, 76, 26, COLOR_CARD);
+  tft.setFreeFont(FF21);
+  tft.setTextColor(!info.isOnline ? COLOR_DIM : info.isON ? COLOR_AMBER : COLOR_MUTED);
+  tft.setCursor(tile.x + 12, tile.y + 80);
+  tft.print(!info.isOnline ? "Offline" : info.isON ? "On" : "Off");
+  setHeaderFont();
+}
+//************************************************************************************************************************
+int16_t fishCardCenter(uint8_t card) {
+  return FISH_CARD_X[card] + FISH_CARD_W / 2;
+}
+//************************************************************************************************************************
+void printFishTankInfo() {
+  for (int16_t x : FISH_CARD_X) {
+    tft.fillRect(x + 4, FISH_CARD_Y + 28, FISH_CARD_W - 8, 62, COLOR_CARD);
+  }
+  const int16_t cy = FISH_CARD_Y + 64;
+
+  drawTemperature(FishTank, fishCardCenter(0), cy);
+  if (!FishTank.isOnline) {
+    drawCenteredText("Offline", fishCardCenter(1), cy, FF21, COLOR_DIM);
+    drawCenteredText("--", fishCardCenter(2), cy, FF22, COLOR_DIM);
+  }
+  else {
+    switch (FishTank.isON) {
+      case 0: drawCenteredText("Off",     fishCardCenter(1), cy, FF21, COLOR_RED);    break;
+      case 1: drawCenteredText("Running", fishCardCenter(1), cy, FF21, COLOR_GREEN);  break;
+      case 2: drawCenteredText("Feeding", fishCardCenter(1), cy, FF21, COLOR_PURPLE); break;
+    }
+    drawCenteredText(String(FishTank.timerLeft / 1000) + " s", fishCardCenter(2), cy, FF22, COLOR_TEXT);
+  }
+  setHeaderFont();
 }
 
+//==== Touch handling ====================================================================================================
+
+MenuItem touchedMenuItem(uint16_t x, uint16_t y) {
+  if (y < 29) return NO_MENU_ITEM;
+  uint8_t column = x < 108 ? 0 : x < 213 ? 1 : 2;
+  uint8_t row = y < 134 ? 0 : 1;
+  return (MenuItem)(row * 3 + column);
+}
+//************************************************************************************************************************
+Quadrant touchedQuadrant(uint16_t x, uint16_t y) {
+  if (y < 29) return NO_QUADRANT;
+  return (Quadrant)((y < 134 ? 0 : 2) + (x < 160 ? 0 : 1));
+}
+//************************************************************************************************************************
+void handleTouch(uint16_t x, uint16_t y) {
+  Serial.printf("Pressed %u,%u\n", x, y);
+  switch (screen) {
+    case SCREEN_MAIN:         handleMainScreenTouch(touchedMenuItem(x, y)); break;
+    case SCREEN_LIGHTS:       handleLightsScreenTouch(touchedQuadrant(x, y)); break;
+    case SCREEN_TEMPERATURES: handleTemperaturesScreenTouch(touchedQuadrant(x, y)); break;
+    case SCREEN_FISH_TANK:    handleFishTankScreenTouch(x, y); break;
+  }
+}
+//************************************************************************************************************************
+void handleMainScreenTouch(MenuItem item) {
+  switch (item) {
+    case MENU_CLIMATE:
+      showScreen(SCREEN_TEMPERATURES, "/temperatures.bmp", "TEMPERATURES");
+      printTemperatures();
+      break;
+    case MENU_FISH_TANK:
+      showScreen(SCREEN_FISH_TANK, "/FishMenu.bmp", nullptr);
+      printHeaderClock();
+      printFishTankInfo();
+      sendInstruction(nodes[FISH], 4, 1);
+      break;
+    case MENU_LIGHTS:
+      checkAvailabilities();
+      showScreen(SCREEN_LIGHTS, "/lightsmenu.bmp", "LIGHTS");
+      for (uint8_t i = 0; i < 3; i++) {
+        drawLightButton((Quadrant)i);
+      }
+      break;
+    case MENU_GARDEN:     printHeader("GARDEN - COMING SOON"); break;
+    case MENU_GARAGE:     printHeader("GARAGE - COMING SOON"); break;
+    case MENU_ADD_MODULE: printHeader("NEW MODULE - COMING SOON"); break;
+    default: break;
+  }
+}
+//************************************************************************************************************************
+void handleLightsScreenTouch(Quadrant quadrant) {
+  if (quadrant == LOWER_RIGHT) {
+    showMainScreen();
+    return;
+  }
+  if (quadrant == NO_QUADRANT) return;
+
+  const LightButton &button = lightButtons[quadrant];
+  contactorStationInformation &info = nodes[button.node].info;
+  if (sendInstruction(nodes[button.node], info.isON ? 0 : 1, 0)) {
+    info.isON = !info.isON;
+    printHeader(String(button.label) + (info.isON ? ": ON" : ": OFF"));
+  }
+  else {
+    info.isOnline = false;
+    printHeader(String(button.label) + ": OFFLINE");
+  }
+  drawLightButton(quadrant);
+}
+//************************************************************************************************************************
+void handleTemperaturesScreenTouch(Quadrant quadrant) {
+  if (quadrant == LOWER_RIGHT) {
+    showMainScreen();
+  }
+}
+//************************************************************************************************************************
+// Top row: Home tile (x < 103) and Feed fish tile.
+void handleFishTankScreenTouch(uint16_t x, uint16_t y) {
+  if (y < 29 || y >= 134) return;
+  if (x < 103) {
+    showMainScreen();
+  }
+  else {
+    sendInstruction(nodes[FISH], 2, 0);   // feed: pump off, auto-restart after 10 min
+  }
+}
