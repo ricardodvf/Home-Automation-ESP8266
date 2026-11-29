@@ -22,6 +22,8 @@
 #error "Copy secrets.example.h to secrets.h and enter your Wi-Fi network"
 #endif
 
+void drawBmp(const char *filename, int16_t x, int16_t y);   // BMP_functions.ino
+
 //==== RF24 protocol (must match the remote node sketches byte for byte) =================================================
 
 // Base -> node. instruction1: 0 off, 1 on, 2 pump off with 10 min auto-restart (fish feed), 4 request a status update.

@@ -340,3 +340,6 @@ ASALocalRun/
 healthchecksdb
 # Credentials (template: secrets.example.h)
 secrets.h
+
+# Machine-specific VS Code IntelliSense config
+.vscode/
