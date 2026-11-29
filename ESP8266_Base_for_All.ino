@@ -26,8 +26,7 @@ int year_;
 TFT_eSPI tft = TFT_eSPI();       // Invoke custom library
 RF24 radio(2, 15);  //(2,15)
 RF24Network network(radio);
-unsigned long lastUpdate;
-const uint16_t this_node = 00;
+const std::uint16_t this_node = 00;
 const uint16_t dulce_node = 01;
 const uint16_t weather1_node = 02;
 const uint16_t masterbedroom_node = 03;
@@ -54,7 +53,7 @@ typedef struct  {
 instructions instructionsToSend;
 
 typedef struct  {
-  long isOnline;
+  boolean isOnline;
   long isON;
   float temperature;
   float humidity;
@@ -86,9 +85,11 @@ contactorStationInformation WeatherStation1;
 #include <ESP8266WiFiMulti.h>
 #include <ESP8266mDNS.h>
 #include <ESP8266WebServer.h>   // Include the WebServer library
-#include <FS.h>   // Include the SPIFFS library
+#include <FS.h>
+#include <LittleFS.h>   // Filesystem holding the data/ images (replaces deprecated SPIFFS)
 #include <TFT_eSPI.h>
 #include <Free_Fonts.h>
+//#include <BMP_functions.ino>
 
 ESP8266WiFiMulti wifiMulti;     // Create an instance of the ESP8266WiFiMulti class, called 'wifiMulti'
 
@@ -117,7 +118,7 @@ void setup(void) {
   radio.begin();
   network.begin(90, this_node);
   radio.setPALevel(RF24_PA_MAX);
-  SPIFFS.begin();
+  LittleFS.begin();
   Serial.begin(115200);         // Start the Serial communication to send messages to the computer
 
   uint16_t calData[5] = { 484, 3256, 413, 3253, 7 };
@@ -139,7 +140,7 @@ void setup(void) {
   pinMode(5, OUTPUT);
   pinMode(15, OUTPUT);
 
-  wifiMulti.addAP("NETGEAR50-5G", "REMOVED_PASSWORD");   // add Wi-Fi networks you want to connect to
+  wifiMulti.addAP("NETGEAR50", "REMOVED_PASSWORD");   // add Wi-Fi networks you want to connect to
 
   tft.print("Connecting ...");
   Serial.print("Connecting ...");
@@ -191,65 +192,6 @@ void setup(void) {
   }
   tft.fillRect(40, 0, 280, 28, TFT_WHITE);
   
-}
-//************************************************************************************************************************
-void loop(void) {
-  if (millis() - lastTemperaturePrint > 60000 && screen == "temperaturesmenu" ) {
-    PrintTemperatures1();
-  }
-  if (millis() - lastRealTime > 43200000) {
-      GetDateTime();
-  }
-  server.handleClient();                    // Listen for HTTP requests from clients
-  network.update();
-  MDNS.update();
-  while (network.available()) {
-    contactorStationInformation receivedInstructions;
-    RF24NetworkHeader headerReceive;
-    network.read(headerReceive, &receivedInstructions, sizeof(receivedInstructions));
-    Serial.print("Network Available: "); Serial.println(headerReceive.from_node);
-    if (headerReceive.from_node == fish_node) {
-      HandleFishNodeMessage(receivedInstructions);
-      FishTank.lastHeartBeat = millis()/2;
-      FishTank.isOnline = true;
-    }
-    else if (headerReceive.from_node == dulce_node) {
-      HandleDulceNodeMessage(receivedInstructions);
-      DulceRoom.lastHeartBeat = millis()/2;
-      DulceRoom.isOnline = true;
-    }
-    else if (headerReceive.from_node == ashley_node) {
-      HandleAshleyNodeMessage(receivedInstructions);
-      AshleyRoom.lastHeartBeat = millis()/2;
-      AshleyRoom.isOnline = true;
-    }
-    else if (headerReceive.from_node == masterbedroom_node) {
-      HandleMasterBedroomNodeMessage(receivedInstructions);
-      MasterBedRoom.lastHeartBeat = millis()/2;
-      MasterBedRoom.isOnline = true;
-    }
-    else if (headerReceive.from_node == weather1_node) {
-      HandleWeather1NodeMessage(receivedInstructions);
-      WeatherStation1.lastHeartBeat = millis()/2;
-      WeatherStation1.isOnline = true;
-    }
-     else if (headerReceive.from_node == catfeeder1_node) {
-      HandleCatFeeder1NodeMessage(receivedInstructions);
-      CatFeeder.lastHeartBeat = millis()/2;
-      CatFeeder.isOnline = true;
-    }
-  }
-  uint16_t x = 0, y = 0; // To store the touch coordinates
-  boolean pressed = tft.getTouch(&x, &y);
-  SPI.end();
-  delay(100);
-  SPI.begin();
-  if (pressed) {
-    handleButtonPressed(x, y);
-  }
-  CheckHeartBeats();
-  UpdateClocks();
-
 }
 //***********************************************************************************************************************
 void UpdateClocks() {
@@ -686,8 +628,8 @@ bool handleFileRead(String path) { // send the right file to the client (if it e
   Serial.println("handleFileRead: " + path);
   if (path.endsWith("/")) path += "index.html";         // If a folder is requested, send the index file
   String contentType = getContentType(path);            // Get the MIME type
-  if (SPIFFS.exists(path)) {                            // If the file exists
-    fs::File file = SPIFFS.open(path, "r");                 // Open it
+  if (LittleFS.exists(path)) {                            // If the file exists
+    fs::File file = LittleFS.open(path, "r");                 // Open it
     size_t sent = server.streamFile(file, contentType); // And send it to the client
     file.close();                                       // Then close the file again
     return true;
@@ -821,7 +763,7 @@ void HandleCatFeeder1NodeMessage(contactorStationInformation Received) {
 }
 //************************************************************************************************************************
 void HandleDulceNodeMessage(contactorStationInformation Received) {
-  DulceRoom = Received;
+    DulceRoom = Received;
   if (screen == "temperaturesmenu") {
     PrintTemperatures1();
   }
@@ -853,3 +795,64 @@ void HandleWeather1NodeMessage(contactorStationInformation Received) {
     PrintTemperatures1();
   }
 }
+
+//************************************************************************************************************************
+void loop(void) {
+    if (millis() - lastTemperaturePrint > 60000 && screen == "temperaturesmenu") {
+        PrintTemperatures1();
+    }
+    if (millis() - lastRealTime > 43200000) {
+        GetDateTime();
+    }
+    server.handleClient();                    // Listen for HTTP requests from clients
+    network.update();
+    MDNS.update();
+    while (network.available()) {
+        contactorStationInformation receivedInstructions;
+        RF24NetworkHeader headerReceive;
+        network.read(headerReceive, &receivedInstructions, sizeof(receivedInstructions));
+        Serial.print("Network Available: "); Serial.println(headerReceive.from_node);
+        if (headerReceive.from_node == fish_node) {
+            HandleFishNodeMessage(receivedInstructions);
+            FishTank.lastHeartBeat = millis();
+            FishTank.isOnline = true;
+        }
+        else if (headerReceive.from_node == dulce_node) {
+            HandleDulceNodeMessage(receivedInstructions);
+            DulceRoom.lastHeartBeat = millis();
+            DulceRoom.isOnline = true;
+        }
+        else if (headerReceive.from_node == ashley_node) {
+            HandleAshleyNodeMessage(receivedInstructions);
+            AshleyRoom.lastHeartBeat = millis();
+            AshleyRoom.isOnline = true;
+        }
+        else if (headerReceive.from_node == masterbedroom_node) {
+            HandleMasterBedroomNodeMessage(receivedInstructions);
+            MasterBedRoom.lastHeartBeat = millis();
+            MasterBedRoom.isOnline = true;
+        }
+        else if (headerReceive.from_node == weather1_node) {
+            HandleWeather1NodeMessage(receivedInstructions);
+            WeatherStation1.lastHeartBeat = millis();
+            WeatherStation1.isOnline = true;
+        }
+        else if (headerReceive.from_node == catfeeder1_node) {
+            HandleCatFeeder1NodeMessage(receivedInstructions);
+            CatFeeder.lastHeartBeat = millis();
+            CatFeeder.isOnline = true;
+        }
+    }
+    uint16_t x = 0, y = 0; // To store the touch coordinates
+    boolean pressed = tft.getTouch(&x, &y);
+    SPI.end();
+    delay(100);
+    SPI.begin();
+    if (pressed) {
+        handleButtonPressed(x, y);
+    }
+    CheckHeartBeats();
+    UpdateClocks();
+
+}
+
