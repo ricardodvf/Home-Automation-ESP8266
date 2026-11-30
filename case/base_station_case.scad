@@ -10,18 +10,19 @@
 part = "assembly"; // "front", "back", "assembly" (exploded preview)
 
 /* ---------- Display module (red "3.2 TFT SPI 240x320 V1.0", pin header J2 on the right) ---------- */
-disp_pcb         = [94.0, 55.0];  // MEASURE: PCB width x height
-disp_pcb_t       = 1.6;
-disp_glass_t     = 4.0;           // MEASURE: from the PCB front surface to the front of the glass
-disp_glass       = [77.0, 53.0];  // MEASURE: glass outline (only used for the preview model)
-disp_glass_off   = [-5.5, 0];     // MEASURE: glass centre relative to PCB centre (+x = header side)
-view             = [66.0, 50.0];  // window in the front: visible area plus ~1 mm
-view_off         = [-5.5, 0];     // window centre relative to PCB centre; normally = disp_glass_off
-disp_hole_inset  = [3.0, 3.0];    // MEASURE: corner hole centres from the PCB edges
-disp_rear_clear  = 14;            // behind the display PCB: header pins + dupont plugs + SD slot
+disp_pcb         = [89.5, 55.0];  // MEASURE: PCB width x height
+disp_pcb_t       = 1.67;          // measured (calipers)
+disp_glass_t     = 4.0;           // PCB front surface to the front of the glass: measured 3.94 (5.61 total - 1.67 PCB)
+disp_glass       = [77.5, 55.0];  // MEASURE: glass outline (only used for the preview model)
+disp_glass_off   = [0, 0];        // glass centre relative to PCB centre (+x = header side), from photos
+view             = [66.0, 50.0];  // window in the front: lit area (~64.5 x 49.5) plus ~1 mm
+view_off         = [-2.5, 0];     // window centre relative to PCB centre: the lit area sits ~2.5 mm away from the header
+disp_hole_pitch  = [83.45, 49.45];// hole centre to hole centre, measured (calipers)
+disp_hole_inset  = (disp_pcb - disp_hole_pitch) / 2;   // holes assumed centred on the PCB
+disp_rear_clear  = 17;            // behind the display PCB: header pins + dupont plugs + SD slot
 
 /* ---------- ESP protoboard (NodeMCU + nRF24L01), mounted on the lid, parts facing the display ---------- */
-board            = [80.0, 60.0];  // MEASURE: protoboard size, same orientation as the display
+board            = [89.0, 52.5];  // MEASURE: protoboard size, same orientation as the display
 board_off        = [0, 0];        // board centre relative to the case centre
 board_t          = 1.6;
 board_comp_h     = 24;            // MEASURE: tallest part above the protoboard (NodeMCU on headers, nRF24, capacitor)
@@ -88,8 +89,13 @@ module front() {
         translate([0, 0, -1]) rbox(inner, face_in + 1, corner_r - wall);
       }
       // Display standoffs: the glass rests on the front face, screws come from behind through the PCB.
-      corner_holes(disp_pcb, disp_hole_inset)
-        translate([0, 0, face_in - disp_glass_t]) cylinder(r = 3, h = disp_glass_t + 0.01);
+      // Trimmed where they would touch the glass (0.3 mm clearance), so the glass sits flat on the face.
+      difference() {
+        corner_holes(disp_pcb, disp_hole_inset)
+          translate([0, 0, face_in - disp_glass_t]) cylinder(r = 3, h = disp_glass_t + 0.01);
+        translate([disp_glass_off.x, disp_glass_off.y, face_in - disp_glass_t - 1])
+          linear_extrude(disp_glass_t + 2) square(disp_glass + [0.6, 0.6], center = true);
+      }
       // Lid posts, ending behind the display with a 45° support into the walls (printable face-down).
       for (p = posts) {
         top = disp_back - 1;
