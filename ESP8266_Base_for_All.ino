@@ -43,7 +43,8 @@ typedef struct {
   long timerLeft;              // ms
   float current;
   unsigned long lastHeartBeat; // millis() of the last message received
-  float F1, F2, F3, F4, F5;    // spare
+  float F1;                    // weather station: sea-level air pressure, hPa; spare on other nodes
+  float F2, F3, F4, F5;        // spare
   long L1, L2, L3, L4, L5;     // spare
 } contactorStationInformation;
 

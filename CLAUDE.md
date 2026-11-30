@@ -10,6 +10,8 @@ A hobby home-automation system. A **base station** (ESP8266 NodeMCU + nRF24L01 +
 
 - Root folder = base-station sketch. `ESP8266_Base_for_All.ino` is the main file; `BMP_functions.ino` (Bodmer's BMP renderer, reads from LittleFS) is concatenated into it by the Arduino build, which is why it can use the `tft` global without includes. Any new `.ino` in the root becomes part of the same sketch.
 - `Fish_Tank/` = a **separate** sketch for the fish-tank remote node (AVR, Arduino Micro). It is not compiled with the base.
+- The other remote nodes are subfolder sketches too, started from scratch on 2026-11-29 (empty `setup()`/`loop()` so far): `Light_Switch/` (one sketch for all light nodes, address set per board), `Weather_Station/`, `Cat_Feeder/`, `Garden/`, `Garage/`. Older node sketches in the sketchbook (`../ESP8266_FishTank`, `../ESP8266_Contactor`, `../Weather_*`) are superseded. A new sketch's folder name must match its `.ino`.
+- Address space: RF24Network gives each node at most 5 children, and the base's direct children 01–05 are all taken, so Garden and Garage need an address under another node (e.g. 024, 034); that parent then relays for them and must stay powered (cat feeder 014 already relays through the fish node).
 - `data/` = BMP screen backgrounds/buttons stored in LittleFS on the ESP8266 (drawn with `drawBmp("/name.bmp", x, y)`). They are **generated**: edit `tools/ui/build.mjs` (SVG art, layout, palette) and run `sh tools/ui/render.sh` (Node + headless Edge render, then `crop.ps1` writes 24-bit BMPs into `data/` and a `mock.png` preview). `homemenu3.bmp` is an old unused image.
 - `tools/esptool.py` = wrapper that runs the esp8266 core's bundled esptool (see Flashing).
 - `*.sln`, `*.vcxproj*`, `__vm/`, `Debug/`, `.vs/` are Visual Micro (Visual Studio) project/build files with absolute paths from the author's machine. Don't hand-edit them; `Debug/` folders are build output.
@@ -32,7 +34,7 @@ CFG="C:/Users/ricar/.arduinoIDE/arduino-cli.yaml"
 - Flashing the base from the shell (board on COM3): compile with `--output-dir build/`, build the FS image with the core's `mklittlefs -c data -p 256 -b 8192 -s 0x1FA000 littlefs.bin` (4M2M: FS at 0x200000–0x3FA000), then `.../tools/python3/3.7.2-post1/python3.exe tools/esptool.py --chip esp8266 --port COM3 --baud 460800 write_flash 0x0 <sketch>.bin 0x200000 littlefs.bin`. The core's python ignores PYTHONPATH, hence the wrapper.
 - A full 4 MB flash backup of the pre-2026 firmware + SPIFFS images is at `~/Documents/Arduino_firmware_backups/base_station_full_flash_2026-11-29.bin` (restore with `write_flash 0 <file>`; contains the Wi‑Fi password, never commit it).
 - Duplicate/empty library copies were moved out of `libraries/` to `~/Documents/Arduino_libraries_backup_2026-11-29/` (2026-11-29).
-- Libraries required: TFT_eSPI (display/touch pins are configured in that library's `User_Setup.h`, not in this repo), Adafruit_GFX, RF24, RF24Network, NTPClient, Time/TimeLib, DHTLib (`dht.h`, for the remote node).
+- Libraries required: TFT_eSPI (display/touch pins are configured in that library's `User_Setup.h`, not in this repo), Adafruit_GFX, RF24, RF24Network, NTPClient, Time/TimeLib, DHTLib (`dht.h`, fish node), Adafruit BME280 Library + Adafruit Unified Sensor + Adafruit BusIO (weather station).
 
 ## Base-station hardware
 
@@ -57,7 +59,7 @@ D3/D4/D8 are ESP8266 boot-strap pins (GPIO0/2 must be high and GPIO15 low at res
 ### RF24 protocol (must stay in sync across sketches)
 - Channel 90; node addresses are **octal** constants: base `00`, dulce `01`, weather1 `02`, master bedroom `03`, fish `04`, ashley `05`, cat feeder `014`.
 - Base → node payload: `instructions { instruction1, instruction2 }`. `instruction1` codes: `0` off, `1` on, `2` pump off with 10‑minute auto-restart (fish "feed" mode), `4` request a status update.
-- Node → base payload: `contactorStationInformation` (isON, temperature °F, humidity, motion, timerLeft, plus spare F1–F5/L1–L5 fields). `isON` is tri-state on the fish node: `0` off, `1` running, `2` feeding.
+- Node → base payload: `contactorStationInformation` (isON, temperature °F, humidity, motion, timerLeft, plus spare F1–F5/L1–L5 fields; the weather station (02) puts sea-level pressure in hPa in `F1`, which the web API exposes as `pressure`). `isON` is tri-state on the fish node: `0` off, `1` running, `2` feeding.
 - The struct is defined independently in each sketch; field order and sizes must match byte-for-byte between ESP8266 (32-bit) and AVR (8-bit). Use fixed 4-byte types (`long`/`float`) for new fields and use the spare fields before adding new ones. The struct is larger than one 32‑byte nRF24 packet, so it relies on RF24Network fragmentation.
 - Remote nodes push an update every 60 s (every 10 s while feeding). The base keeps all nodes in the `nodes[]` table (address, name, last `info`); `handleNodeMessage()` stores a message by `from_node`, and a node goes offline after `HEARTBEAT_TIMEOUT` (70 s) without one (`checkHeartBeats()`, `checkAvailabilities()`). `isOnline`/`lastHeartBeat` are in the wire struct but only meaningful on the base. A `static_assert` pins the struct at 72 bytes.
 

@@ -299,6 +299,7 @@ function climateCard(n) {
     <div class="mini"><div class="badge">${icon('temp')}</div><div><div class="card-title">${esc(title(n.label))}</div><div class="card-sub">${n.online ? 'Live' : 'Offline'}</div></div></div>
     <div class="temp ${t == null ? 'na' : ''}">${t == null ? '--' : `${t}<sup>°F</sup>`}</div>
     ${n.online && n.humidity ? `<div class="hum">${n.humidity}% humidity</div>` : ''}
+    ${n.online && n.pressure ? `<div class="hum">${(n.pressure * 0.02953).toFixed(2)} inHg · ${Math.round(n.pressure)} hPa</div>` : ''}
   </div>`;
 }
 

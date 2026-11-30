@@ -166,7 +166,7 @@ void appendNumber(String &json, float value, uint8_t decimals) {
 void handleStatus() {
   if (!loggedIn()) return;
   String json;
-  json.reserve(1100);
+  json.reserve(1600);
   json += F("{\"ssid\":\"");  json += WiFi.SSID();
   json += F("\",\"rssi\":");  json += WiFi.RSSI();
   json += F(",\"uptime\":");  json += millis() / 1000;
@@ -186,6 +186,9 @@ void handleStatus() {
     json += F(",\"state\":");       json += info.isON;
     json += F(",\"temperature\":"); appendNumber(json, info.temperature, 1);
     json += F(",\"humidity\":");    appendNumber(json, info.humidity, 0);
+    json += F(",\"pressure\":");
+    if (i == WEATHER1) appendNumber(json, info.F1, 1);
+    else json += F("null");
     json += F(",\"timerLeft\":");   json += info.timerLeft;
     json += F(",\"lastSeen\":");
     if (info.lastHeartBeat) json += (millis() - info.lastHeartBeat) / 1000;
